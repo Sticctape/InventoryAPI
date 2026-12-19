@@ -9,7 +9,11 @@ export class BarAssistantError extends Error {
 }
 
 function baHeaders(env: Env): HeadersInit {
-  const h: Record<string, string> = { Accept: 'application/json' };
+  const h: Record<string, string> = {
+    Accept: 'application/json',
+    Authorization: `Bearer ${env.BA_TOKEN}`,
+    'Bar-Assistant-Bar-Id': env.BA_BAR,
+  };
   if (env.BA_ACCESS_CLIENT_ID && env.BA_ACCESS_CLIENT_SECRET) {
     h['CF-Access-Client-Id'] = env.BA_ACCESS_CLIENT_ID;
     h['CF-Access-Client-Secret'] = env.BA_ACCESS_CLIENT_SECRET;
@@ -22,7 +26,8 @@ function edgeCache(): Cache | null {
 }
 
 /**
- * GET a Bar Assistant public endpoint (path after /api, e.g. `/public/bars/x/menu`).
+ * GET a Bar Assistant endpoint (path after /api, e.g. `/menu?bar_id=1`) with the read-only token.
+ * The bar itself stays private in Bar Assistant; only this Worker decides what the public sees.
  * Order of preference: edge cache -> live BA -> KV last-good snapshot (homelab down).
  * `snapshot` paths are also stored in KV so the site keeps working through outages.
  */
@@ -65,4 +70,4 @@ async function maybeSnapshot(env: Env, path: string, body: string, cache: Cache 
   await cache?.put(marker, new Response('1', { headers: { 'Cache-Control': `max-age=${SNAPSHOT_EVERY}` } }));
 }
 
-export const barPath = (env: Env, rest = '') => `/public/bars/${encodeURIComponent(env.BA_BAR)}${rest}`;
+export const COCKTAIL_INCLUDES = 'ingredients.ingredient,images,tags,glass,method';

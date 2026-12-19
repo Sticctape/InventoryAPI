@@ -29,24 +29,26 @@ export interface Cocktail {
 }
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
-// Normalize a Bar Assistant v6 public cocktail resource.
+const nameOf = (x: any): string | null => (x == null ? null : typeof x === 'string' ? x : x.name ?? null);
+
+// Normalize a Bar Assistant v6 cocktail resource (authenticated or public shape).
 export function fromBa(c: any): Cocktail {
   return {
     slug: String(c.slug),
     name: String(c.name ?? ''),
     description: c.description ?? null,
     image: c.images?.[0]?.url ?? null,
-    tags: Array.isArray(c.tags) ? c.tags.map((t: any) => String(t?.name ?? t)) : [],
+    tags: Array.isArray(c.tags) ? c.tags.map((t: any) => String(nameOf(t) ?? '')) : [],
     in_stock: Boolean(c.in_bar_shelf),
     instructions: c.instructions ?? null,
     garnish: c.garnish ?? null,
-    glass: c.glass ?? null,
-    method: c.method ?? null,
+    glass: nameOf(c.glass),
+    method: nameOf(c.method),
     abv: c.abv ?? null,
     year: c.year ?? null,
     author: c.author ?? null,
     ingredients: (c.ingredients ?? []).map((i: any) => ({
-      name: String(i.name ?? ''),
+      name: String(i.ingredient?.name ?? i.name ?? ''),
       optional: Boolean(i.optional),
       amount: i.amount ?? null,
       amount_max: i.amount_max ?? null,

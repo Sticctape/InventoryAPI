@@ -7,10 +7,11 @@ export interface Env {
   ORDER_LIMITER?: RateLimit;
   ORDER_IP_LIMITER?: RateLimit;
 
-  // Bar Assistant (v6) behind Cloudflare Access
+  // Bar Assistant (v6). The bar stays private; the Worker reads it with a read-only token.
   BA_URL: string;                 // e.g. https://bar-api.streeter.cc
-  BA_BAR: string;                 // bar slug or id
-  BA_ACCESS_CLIENT_ID?: string;   // Cloudflare Access service token
+  BA_BAR: string;                 // numeric bar id
+  BA_TOKEN: string;               // personal access token: cocktails.read, ingredients.read, bars.read, menu.read
+  BA_ACCESS_CLIENT_ID?: string;   // optional Cloudflare Access service token, if the API host is ever put behind Access
   BA_ACCESS_CLIENT_SECRET?: string;
 
   // Auth

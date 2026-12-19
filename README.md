@@ -6,8 +6,8 @@ Served at `https://streeter.cc/api/v2/*`. Replaces the `streeter-pos` and `inven
 new site (Phase 3) cuts over.
 
 ```
-Bar Assistant (homelab, behind Cloudflare Tunnel + Access)
-        │  public endpoints, Access service token
+Bar Assistant (homelab, Cloudflare Tunnel; bar stays private)
+        │  read-only personal access token
         ▼
 streeter-api Worker ── D1 (orders, bar nights) ── KV (last-good BA snapshots)
         │
@@ -34,7 +34,7 @@ Bump `<ROLE>_TOKEN_VERSION` to sign out everyone with that role.
 | GET | `/me` | anyone | current role |
 | GET | `/bar` | public | name, description, image, `open` |
 | GET | `/menu` | public | tonight's BA menu, each cocktail filtered by role |
-| GET | `/cocktails` | public | `q`, `tag`, `ingredient`, `glass`, `method`, `collection`, `in_stock`, `sort`, `page` |
+| GET | `/cocktails` | public | `q`, `ingredient`, `tag`/`glass`/`method`/`collection` (numeric ids), `in_stock`, `sort`, `page`; 24 per page |
 | GET | `/cocktails/:slug` | public | filtered by role |
 | POST | `/bar/open`, `/bar/close` | staff, owner | ordering only works while open |
 | POST | `/orders` | customer+ | `{ name, cocktail: slug, qty?, notes? }`; tonight's menu only; 3 open per guest |
@@ -53,18 +53,18 @@ Responses with specs are `private, no-store`; public ones are cacheable. If Bar 
 2. `npx wrangler login`
 3. `npx wrangler d1 create streeter-api` and `npx wrangler kv namespace create CACHE`; paste both ids into `wrangler.toml`.
 4. `npm run db:migrate`
-5. In Cloudflare Zero Trust, create an Access **service token** and allow it on the `bar-api.streeter.cc`
-   application. Then set secrets:
+5. In Bar Assistant (Settings > Personal access tokens), create a token with only `cocktails.read`,
+   `ingredients.read`, `bars.read` and `menu.read`. Then set secrets:
    ```bash
    npx wrangler secret put JWT_SECRET               # same value as streeter-pos and inventory
    npx wrangler secret put OWNER_PASSWORD
    npx wrangler secret put STAFF_PASSWORD
    npx wrangler secret put FRIEND_PASSWORD
    npx wrangler secret put CUSTOMER_PASSWORD
-   npx wrangler secret put BA_ACCESS_CLIENT_ID
-   npx wrangler secret put BA_ACCESS_CLIENT_SECRET
+   npx wrangler secret put BA_TOKEN
    ```
-6. In Bar Assistant: mark the bar public and enable the menu; set `BA_BAR` to its slug.
+6. In Bar Assistant: keep the bar **private** (public bars expose full specs at `/api/public/...`), build
+   tonight's menu, and set `BA_BAR` to the bar's numeric id (`1` = Streeters Distillery).
 7. `npm run deploy`
 
 ## Develop

@@ -10,13 +10,14 @@ routes = [
 
 [vars]
 BA_URL = "https://bar-api.streeter.cc"
-BA_BAR = "1"  # Bar Assistant bar slug or id
+BA_BAR = "1"  # Bar Assistant bar id (1 = Streeters Distillery)
 ALLOWED_ORIGINS = "https://streeter.cc,https://www.streeter.cc"
 
 # Secrets (`npx wrangler secret put <NAME>`):
 #   JWT_SECRET                                  shared with streeter-pos and inventory
 #   OWNER_PASSWORD, STAFF_PASSWORD, FRIEND_PASSWORD, CUSTOMER_PASSWORD
-#   BA_ACCESS_CLIENT_ID, BA_ACCESS_CLIENT_SECRET Cloudflare Access service token for bar-api
+#   BA_TOKEN                                    Bar Assistant PAT: cocktails.read, ingredients.read, bars.read, menu.read
+#   BA_ACCESS_CLIENT_ID, BA_ACCESS_CLIENT_SECRET optional, only if bar-api is ever put behind Access
 # Optional: OWNER_/STAFF_/FRIEND_/CUSTOMER_TOKEN_VERSION (must match streeter-pos)
 
 [[d1_databases]]

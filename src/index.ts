@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { cors } from 'hono/cors';
 import { QUEUE_ROLES, extractToken, roleForPassword, sha256Hex, signToken, verifyToken } from './auth';
-import { BarAssistantError, baGet, barPath } from './ba';
+import { BarAssistantError, COCKTAIL_INCLUDES, baGet } from './ba';
 import type { AppEnv, Env, Role } from './env';
 import {
   MAX_OPEN_PER_GUEST, STAFF_STATUSES, closeBar, countOpenForGuest, createOrder, getOrder,
@@ -78,49 +78,58 @@ app.get('/me', c => c.json({ role: role(c) }));
 // ---------------------------------------------------------------------------
 
 async function cocktail(env: Env, slug: string): Promise<Cocktail> {
-  const r = await baGet<any>(env, barPath(env, `/cocktails/${encodeURIComponent(slug)}`));
-  return fromBa(r.data ?? r);
+  const r = await baGet<any>(env, `/cocktails/${encodeURIComponent(slug)}?include=${COCKTAIL_INCLUDES}`);
+  const c = r.data ?? r;
+  // Never serve a cocktail from another bar the token can see.
+  if (c.bar_id != null && String(c.bar_id) !== String(env.BA_BAR)) throw new BarAssistantError(404, 'Not found');
+  return fromBa(c);
 }
 
-// Tonight's menu: Bar Assistant's public menu (enabled categories, inventory-aware items),
-// each cocktail item enriched with its recipe and filtered by role.
+// Tonight's menu: Bar Assistant's menu (enabled categories only; inventory-aware items
+// that are out of stock are hidden), each cocktail enriched with its recipe and filtered by role.
 async function menu(env: Env, who: Role | null) {
-  const raw = await baGet<any>(env, barPath(env, '/menu'), { snapshot: true });
+  const raw = await baGet<any>(env, `/menu?bar_id=${encodeURIComponent(env.BA_BAR)}`, { snapshot: true });
   const m = raw.data ?? raw;
-  const categories = await Promise.all((m.categories ?? []).map(async (cat: any) => ({
-    name: String(cat.name ?? ''),
-    items: (await Promise.all((cat.items ?? []).map(async (item: any) => {
-      const base = {
-        type: String(item.type ?? 'cocktail'),
-        slug: item.slug ?? null,
-        name: String(item.name ?? ''),
-        description: item.description ?? null,
-        image: item.image ?? null,
-        price: item.price ?? null,
-      };
-      if (base.type !== 'cocktail' || !base.slug) return { ...base, cocktail: null };
-      try {
-        return { ...base, cocktail: viewFor(await cocktail(env, base.slug), who) };
-      } catch {
-        return { ...base, cocktail: null };
-      }
-    }))),
-  })));
-  return { bar: m.bar ?? null, updated_at: m.updated_at ?? null, categories };
+  const categories = await Promise.all((m.categories ?? [])
+    .filter((cat: any) => cat.is_enabled !== false)
+    .map(async (cat: any) => ({
+      name: String(cat.name ?? ''),
+      items: (await Promise.all((cat.items ?? [])
+        .filter((item: any) => !(item.is_bar_inventory_aware && item.in_shelf === false))
+        .map(async (item: any) => {
+          const base = {
+            type: String(item.type ?? 'cocktail'),
+            id: item.id ?? null,
+            slug: null as string | null,
+            name: String(item.name ?? ''),
+            description: item.description ?? null,
+            price: item.price ?? null,
+            cocktail: null as Cocktail | null,
+          };
+          if (base.type !== 'cocktail' || base.id == null) return base;
+          try {
+            const full = await cocktail(env, String(base.id));
+            return { ...base, slug: full.slug, cocktail: viewFor(full, who) };
+          } catch {
+            return base;
+          }
+        }))),
+    })));
+  return { updated_at: m.updated_at ?? null, categories: categories.filter((cat: any) => cat.items.length) };
 }
 
 app.get('/bar', async c => {
   const [bar, session] = await Promise.all([
-    baGet<any>(c.env, barPath(c.env), { snapshot: true }),
+    baGet<any>(c.env, `/bars/${encodeURIComponent(c.env.BA_BAR)}`),
     openBarSession(c.env),
   ]);
   const b = bar.data ?? bar;
   c.header('Cache-Control', 'no-store');
+  // Only pick display fields: the BA bar resource also carries invite codes and search tokens.
   return c.json({
     name: b.name ?? null,
     subtitle: b.subtitle ?? null,
     description: b.description ?? null,
-    image: b.images?.[0]?.url ?? null,
     open: !!session,
     opened_at: session?.opened_at ?? null,
   });
@@ -134,19 +143,25 @@ app.get('/menu', async c => {
 
 const LIST_FILTERS: Record<string, string> = {
   q: 'filter[name]',
-  tag: 'filter[tag]',
   ingredient: 'filter[ingredient_name]',
-  glass: 'filter[glass]',
-  method: 'filter[method]',
+};
+const LIST_ID_FILTERS: Record<string, string> = {
+  tag: 'filter[tag_id]',
+  glass: 'filter[glass_id]',
+  method: 'filter[cocktail_method_id]',
   collection: 'filter[collection_id]',
 };
-const SORTS = new Set(['name', '-name', 'created_at', '-created_at', 'abv', '-abv', 'average_rating', '-average_rating', 'random']);
+const SORTS = new Set(['name', '-name', 'created_at', '-created_at', 'abv', '-abv', 'average_rating', '-average_rating']);
 
 app.get('/cocktails', async c => {
-  const params = new URLSearchParams();
+  const params = new URLSearchParams({ bar_id: c.env.BA_BAR, include: COCKTAIL_INCLUDES, per_page: '24' });
   for (const [ours, theirs] of Object.entries(LIST_FILTERS)) {
     const v = c.req.query(ours);
     if (v) params.set(theirs, v.slice(0, 80));
+  }
+  for (const [ours, theirs] of Object.entries(LIST_ID_FILTERS)) {
+    const v = c.req.query(ours);
+    if (v && /^\d{1,9}$/.test(v)) params.set(theirs, v);
   }
   if (c.req.query('in_stock') === 'true') params.set('filter[bar_shelf]', 'true');
   const sort = c.req.query('sort');
@@ -154,8 +169,8 @@ app.get('/cocktails', async c => {
   const page = Number.parseInt(c.req.query('page') ?? '1', 10);
   params.set('page', String(Number.isFinite(page) && page > 0 ? Math.min(page, 500) : 1));
 
-  const isDefault = [...params.keys()].length === 1 && params.get('page') === '1';
-  const raw = await baGet<any>(c.env, barPath(c.env, `/cocktails?${params}`), { snapshot: isDefault });
+  const isDefault = [...params.keys()].length === 4 && params.get('page') === '1';
+  const raw = await baGet<any>(c.env, `/cocktails?${params}`, { snapshot: isDefault });
   const who = role(c);
   cacheFor(c, 300);
   return c.json({
@@ -164,10 +179,6 @@ app.get('/cocktails', async c => {
       page: raw.meta?.current_page ?? 1,
       last_page: raw.meta?.last_page ?? 1,
       total: raw.meta?.total ?? null,
-      collections: raw.meta?.filters?.collections ?? [],
-      tags: raw.meta?.filters?.tags ?? [],
-      glasses: raw.meta?.filters?.glasses ?? [],
-      methods: raw.meta?.filters?.methods ?? [],
     },
   });
 });
@@ -227,7 +238,7 @@ app.post('/orders', async c => {
 
   // Only drinks on tonight's menu (Bar Assistant hides out-of-stock inventory-aware items).
   const m = await menu(c.env, 'owner');
-  const item = m.categories.flatMap(cat => cat.items).find(i => i.type === 'cocktail' && i.slug === slug);
+  const item = m.categories.flatMap((cat: any) => cat.items).find((i: any) => i.type === 'cocktail' && i.slug === slug);
   if (!item) return c.json({ error: "That drink isn't on tonight's menu" }, 400);
 
   const hash = await sha256Hex(session.jti);

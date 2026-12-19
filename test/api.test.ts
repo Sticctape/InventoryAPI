@@ -58,19 +58,20 @@ describe('Bar Assistant reads', () => {
   it('strips specs for the public and guests', async () => {
     const guest = await login('cus');
     for (const token of [undefined, guest.token]) {
-      const body = await (await call('GET', '/cocktails/final-ward', undefined, token)).json() as Record<string, unknown>;
+      const body = await (await call('GET', '/cocktails/final-ward-1', undefined, token)).json() as Record<string, unknown>;
       expect(body.name).toBe('Final Ward');
       expect(body.instructions).toBeUndefined();
       expect(body.glass).toBeUndefined();
+      expect(JSON.stringify(body)).not.toContain('22.5');
       expect(body.ingredients).toEqual([{ name: 'Rye', optional: false }, { name: 'Green Chartreuse', optional: false }]);
     }
-    const r = await call('GET', '/cocktails/final-ward');
+    const r = await call('GET', '/cocktails/final-ward-1');
     expect(r.headers.get('Cache-Control')).toContain('public');
   });
 
   it('gives friends full specs, never cached publicly', async () => {
     const { token } = await login('frd');
-    const r = await call('GET', '/cocktails/final-ward', undefined, token);
+    const r = await call('GET', '/cocktails/final-ward-1', undefined, token);
     const body = await r.json() as Record<string, any>;
     expect(body.instructions).toBe('Shake hard.');
     expect(body.ingredients[0].amount).toBe(22.5);
@@ -81,11 +82,14 @@ describe('Bar Assistant reads', () => {
     const menu = await (await call('GET', '/menu')).json() as any;
     expect(menu.categories[0].items[0].cocktail.name).toBe('Final Ward');
     expect(menu.categories[0].items[0].cocktail.instructions).toBeUndefined();
-    const list = await (await call('GET', '/cocktails?q=ward&sort=name&evil=1')).json() as any;
+    expect(menu.categories).toHaveLength(1);
+    expect(menu.categories[0].items.map((i: any) => i.name)).toEqual(['Final Ward']);
+    const list = await (await call('GET', '/cocktails?q=ward&sort=name&tag=1;drop&evil=1')).json() as any;
     expect(list.data).toHaveLength(1);
-    expect(list.meta.collections[0].name).toBe('Seasonal Menu');
+    expect(list.data[0].tags).toEqual(['sour', 'herbal']);
     expect(ba.calls.at(-1)).toContain('filter%5Bname%5D=ward');
     expect(ba.calls.at(-1)).not.toContain('evil');
+    expect(ba.calls.at(-1)).not.toContain('tag_id');
   });
 
   it('serves the last good menu when the homelab is down', async () => {
@@ -94,6 +98,16 @@ describe('Bar Assistant reads', () => {
     const r = await call('GET', '/menu');
     expect(r.status).toBe(200);
     expect(((await r.json()) as any).categories[0].name).toBe('Tonight');
+  });
+
+  it('never serves cocktails from another bar', async () => {
+    expect((await call('GET', '/cocktails/secret-2')).status).toBe(404);
+  });
+
+  it('exposes only display fields of the bar', async () => {
+    const bar = await (await call('GET', '/bar')).json() as any;
+    expect(bar.name).toBe('Streeters');
+    expect(JSON.stringify(bar)).not.toContain('SECRET');
   });
 
   it('returns 502 with no detail when BA is down and nothing is cached', async () => {
@@ -106,9 +120,9 @@ describe('Bar Assistant reads', () => {
 
 describe('orders', () => {
   it('requires sign-in and an open bar', async () => {
-    expect((await call('POST', '/orders', { name: 'A', cocktail: 'final-ward' })).status).toBe(401);
+    expect((await call('POST', '/orders', { name: 'A', cocktail: 'final-ward-1' })).status).toBe(401);
     const { token } = await login('cus');
-    expect((await call('POST', '/orders', { name: 'A', cocktail: 'final-ward' }, token)).status).toBe(409);
+    expect((await call('POST', '/orders', { name: 'A', cocktail: 'final-ward-1' }, token)).status).toBe(409);
   });
 
   it('runs the full lifecycle', async () => {
@@ -120,7 +134,7 @@ describe('orders', () => {
     expect(((await (await call('GET', '/bar')).json()) as any).open).toBe(true);
 
     expect((await call('POST', '/orders', { name: 'A', cocktail: 'not-on-menu' }, guest)).status).toBe(400);
-    const created = await call('POST', '/orders', { name: '<b>Al</b>', cocktail: 'final-ward', notes: 'less sweet' }, guest);
+    const created = await call('POST', '/orders', { name: '<b>Al</b>', cocktail: 'final-ward-1', notes: 'less sweet' }, guest);
     expect(created.status).toBe(201);
     const order = await created.json() as any;
     expect(order.status).toBe('Received');
@@ -141,14 +155,14 @@ describe('orders', () => {
     expect(((await (await call('GET', `/orders/${order.id}`)).json()) as any).status).toBe('Ready');
 
     expect((await call('POST', '/bar/close', undefined, owner)).status).toBe(200);
-    expect((await call('POST', '/orders', { name: 'A', cocktail: 'final-ward' }, guest)).status).toBe(409);
+    expect((await call('POST', '/orders', { name: 'A', cocktail: 'final-ward-1' }, guest)).status).toBe(409);
   });
 
   it('caps open orders per guest', async () => {
     const owner = (await login('own')).token;
     const guest = (await login('cus')).token;
     await call('POST', '/bar/open', undefined, owner);
-    for (let i = 0; i < 3; i++) expect((await call('POST', '/orders', { name: 'A', cocktail: 'final-ward' }, guest)).status).toBe(201);
-    expect((await call('POST', '/orders', { name: 'A', cocktail: 'final-ward' }, guest)).status).toBe(429);
+    for (let i = 0; i < 3; i++) expect((await call('POST', '/orders', { name: 'A', cocktail: 'final-ward-1' }, guest)).status).toBe(201);
+    expect((await call('POST', '/orders', { name: 'A', cocktail: 'final-ward-1' }, guest)).status).toBe(429);
   });
 });
