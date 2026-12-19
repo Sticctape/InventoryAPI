@@ -7,6 +7,7 @@ export interface Env {
   LOGIN_LIMITER?: RateLimit;
   ORDER_LIMITER?: RateLimit;
   ORDER_IP_LIMITER?: RateLimit;
+  PHOTO_LIMITER?: RateLimit;      // photo requests that miss the edge and R2 and go to Bar Assistant, per IP
 
   // Bar Assistant (v6). The bar stays private; the Worker reads it with a read-only token.
   BA_URL: string;                 // e.g. https://bar-api.streeter.cc

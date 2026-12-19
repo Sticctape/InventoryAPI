@@ -139,10 +139,16 @@ async function readCapped(resp: Response): Promise<Uint8Array | null> {
 }
 
 // Fetch the photo bytes from Bar Assistant. Returns null if no candidate gives a real image.
-export async function fetchFromBa(env: Env, image: any, variant: Variant): Promise<{ bytes: Uint8Array; type: string } | null> {
+// `budget.left` (optional) is decremented once per upstream request, so callers can stay inside the
+// Worker subrequest limit however many candidate URLs an image has.
+export async function fetchFromBa(env: Env, image: any, variant: Variant, budget?: { left: number }): Promise<{ bytes: Uint8Array; type: string } | null> {
   const headers = new Headers(baHeaders(env));
   headers.set('Accept', 'image/avif,image/webp,image/png,image/jpeg,image/*;q=0.8');
   for (const url of upstreamUrls(env, image, variant)) {
+    if (budget) {
+      if (budget.left <= 0) return null;
+      budget.left--;
+    }
     let resp: Response;
     try {
       // No redirects: a 3xx could point the token-bearing request anywhere.
@@ -217,6 +223,15 @@ export async function handlePhoto(req: Request, env: Env, ctx?: ExecutionContext
     if (cache) defer(ctx, cache.put(cacheKey, errorResponse(404, 'Not found', MISS_TTL)));
     return finish(errorResponse(404, 'Not found', MISS_TTL));
   };
+  // Only misses reach the homelab, and those are limited per IP (the site needs a few dozen at most).
+  if (env.PHOTO_LIMITER) {
+    const ip = req.headers.get('CF-Connecting-IP') || 'unknown';
+    if (!(await env.PHOTO_LIMITER.limit({ key: `photo:${ip}` })).success) {
+      return new Response(JSON.stringify({ error: 'Too many requests' }), {
+        status: 429, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'Retry-After': '60' },
+      });
+    }
+  }
   let cocktail: any;
   try {
     cocktail = await publicCocktail(env, ref.slug);
@@ -237,19 +252,26 @@ export async function handlePhoto(req: Request, env: Env, ctx?: ExecutionContext
 // Cron: copy every public photo into R2 and prune what is no longer public.
 // ---------------------------------------------------------------------------
 
-// Photos fetched per run. Worst case 10 list pages + 15 x 2 candidate URLs = 40, under the free plan's 50.
-export const WARM_FETCH_LIMIT = 15;
+// Upstream requests per cron run, list pages included: under the free plan's 50 external subrequests.
+export const WARM_SUBREQUESTS = 40;
+// A photo that failed is skipped for this long, so a few broken images can't starve the rest.
+export const WARM_FAIL_TTL = 24 * 3600;
+const FAIL_PREFIX = 'photofail:';
 const LIST_PAGE_SIZE = 100;
 const LIST_MAX_PAGES = 10;
 
-export async function warmPhotos(env: Env): Promise<{ wanted: number; fetched: number; pruned: number; complete: boolean }> {
-  if (!env.PHOTOS) return { wanted: 0, fetched: 0, pruned: 0, complete: false };
+export interface WarmResult { wanted: number; fetched: number; failed: number; pruned: number; complete: boolean }
+
+export async function warmPhotos(env: Env): Promise<WarmResult> {
+  if (!env.PHOTOS) return { wanted: 0, fetched: 0, failed: 0, pruned: 0, complete: false };
+  const budget = { left: WARM_SUBREQUESTS };
 
   // Every image of every cocktail in the public bar. If any page fails we still fill gaps but never prune.
   const wanted = new Map<string, { ref: PhotoRef; image: any }>();
   let complete = true;
   for (let page = 1; page <= LIST_MAX_PAGES; page++) {
     let raw: any;
+    budget.left--; // at most one upstream request (edge-cache hits cost nothing, but count it anyway)
     try {
       raw = await baGet<any>(env, `/cocktails?bar_id=${encodeURIComponent(env.BA_BAR)}&include=images&per_page=${LIST_PAGE_SIZE}&page=${page}`);
     } catch {
@@ -280,13 +302,35 @@ export async function warmPhotos(env: Env): Promise<{ wanted: number; fetched: n
     cursor = listed.truncated ? listed.cursor : undefined;
   } while (cursor);
 
+  // Missing photos, recent failures last and the rest shuffled, so no fixed order can starve newer photos.
+  const failedRecently = new Set<string>();
+  let kvCursor: string | undefined;
+  do {
+    const listed = await env.CACHE.list({ prefix: FAIL_PREFIX, cursor: kvCursor });
+    for (const k of listed.keys) failedRecently.add(k.name.slice(FAIL_PREFIX.length));
+    kvCursor = listed.list_complete ? undefined : listed.cursor;
+  } while (kvCursor);
+  const missing = [...wanted.keys()].filter(k => !have.has(k) && !failedRecently.has(k));
+  for (let i = missing.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [missing[i], missing[j]] = [missing[j]!, missing[i]!];
+  }
+
   let fetched = 0;
-  for (const [key, { ref, image }] of wanted) {
-    if (have.has(key)) continue;
-    if (fetched >= WARM_FETCH_LIMIT) break;
-    fetched++;
-    const got = await fetchFromBa(env, image, ref.variant);
-    if (got) await storeR2(env, ref, got.bytes, got.type);
+  let failed = 0;
+  for (const key of missing) {
+    if (budget.left <= 0) break;
+    const { ref, image } = wanted.get(key)!;
+    const before = budget.left;
+    const got = await fetchFromBa(env, image, ref.variant, budget);
+    if (got) {
+      await storeR2(env, ref, got.bytes, got.type);
+      fetched++;
+    } else if (budget.left < before) {
+      // Only a real attempt counts as a failure (not one cut short by the budget).
+      failed++;
+      await env.CACHE.put(`${FAIL_PREFIX}${key}`, '1', { expirationTtl: WARM_FAIL_TTL });
+    }
   }
 
   // Prune only after a full listing that still looks like the bar: an empty or much smaller answer
@@ -299,5 +343,5 @@ export async function warmPhotos(env: Env): Promise<{ wanted: number; fetched: n
     pruned = stale.length;
   }
   if (complete && suspicious && stale.length) console.warn(`warmPhotos: skipped pruning ${stale.length} of ${have.size} photos`);
-  return { wanted: wanted.size, fetched, pruned, complete };
+  return { wanted: wanted.size, fetched, failed, pruned, complete };
 }

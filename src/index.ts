@@ -17,6 +17,8 @@ export default {
   },
   // Cron: keep the R2 photo copy complete and pruned to the public bar.
   async scheduled(_event, env, ctx) {
-    ctx.waitUntil(warmPhotos(env).then(r => console.log('warmPhotos', JSON.stringify(r))));
+    ctx.waitUntil(warmPhotos(env)
+      .then(r => console.log('warmPhotos', JSON.stringify(r)))
+      .catch(err => console.error('warmPhotos failed', err)));
   },
 } satisfies ExportedHandler<Env>;

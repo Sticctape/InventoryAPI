@@ -65,8 +65,9 @@ plus `placeholder` (Bar Assistant's ThumbHash). The Bar Assistant URL never reac
 - **Caching:** edge cache (1 day) -> R2 bucket `streeter-photos` -> Bar Assistant. Browsers get
   `max-age=1y, immutable` because a new photo gets a new image id, so a new URL.
 - **Homelab down:** photos already in R2 keep working. A cron (every 6 h) copies every public photo into R2
-  (up to 20 fetches per run) and deletes copies of cocktails or images that left the bar. It never deletes
+  (within a 40-subrequest budget per run; a photo that fails is skipped for 24 h so it can't starve the rest) and deletes copies of cocktails or images that left the bar. It never deletes
   when the cocktail list could not be read in full.
+- **Rate limit:** requests that miss the edge cache and R2 (so would reach the homelab) are limited to 120/min per IP (`PHOTO_LIMITER`).
 - **Safety:** upstream URLs are only ever on the `BA_URL` host, redirects are not followed, bodies are capped
   at 10 MB, and the type is taken from the file's magic bytes (JPEG, PNG, WebP, GIF, AVIF; never SVG/HTML).
 - Without the `PHOTOS` binding the proxy still works, from the edge cache and Bar Assistant only.

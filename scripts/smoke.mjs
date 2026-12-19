@@ -113,7 +113,7 @@ await check('Cocktail photos go through the proxy', async () => {
     expect(res.status === 200 && type.startsWith('image/'), `${path} returned ${res.status} ${type}`);
     await res.arrayBuffer();
   }
-  const bad = await fetch(`${origin}/api/v2/photos/${c.slug}/999999999`);
+  const bad = await fetch(`${origin}/api/v2/photos/${c.slug}/999999999-00000000`);
   expect(bad.status === 404, `unknown image id returned ${bad.status}`);
   return `${c.slug}: thumb + full served, unknown id refused`;
 });
