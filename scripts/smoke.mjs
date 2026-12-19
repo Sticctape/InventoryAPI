@@ -99,6 +99,24 @@ if (firstSlug) {
     return 'names only';
   });
 }
+await check('Cocktail photos go through the proxy', async () => {
+  const r = await call('/cocktails');
+  const all = r.json?.data ?? [];
+  expect(!JSON.stringify(all).includes('/uploads/'), 'a Bar Assistant upload URL reached the public JSON');
+  const c = all.find(x => x.thumb);
+  if (!c) return 'no cocktail on page 1 has a photo (skipped)';
+  expect(c.thumb.startsWith('/api/v2/photos/'), `unexpected thumb path ${c.thumb}`);
+  const origin = new URL(BASE).origin;
+  for (const path of [c.thumb, c.image]) {
+    const res = await fetch(`${origin}${path}`);
+    const type = res.headers.get('content-type') ?? '';
+    expect(res.status === 200 && type.startsWith('image/'), `${path} returned ${res.status} ${type}`);
+    await res.arrayBuffer();
+  }
+  const bad = await fetch(`${origin}/api/v2/photos/${c.slug}/999999999`);
+  expect(bad.status === 404, `unknown image id returned ${bad.status}`);
+  return `${c.slug}: thumb + full served, unknown id refused`;
+});
 await check('Bad password is refused', async () => {
   const r = await call('/login', { method: 'POST', body: { password: 'definitely-not-the-password' } });
   expect(r.status === 401, `status ${r.status}`);

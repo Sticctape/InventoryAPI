@@ -4,7 +4,7 @@ import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { cors } from 'hono/cors';
 import { QUEUE_ROLES, b64url, extractToken, roleForPassword, sha256Hex, signToken, verifyToken } from './auth';
-import { BarAssistantError, COCKTAIL_INCLUDES, baGet } from './ba';
+import { BarAssistantError, COCKTAIL_INCLUDES, baGet, barCocktail, barCocktailsByIds } from './ba';
 import type { AppEnv, Env, Role } from './env';
 import {
   MAX_OPEN_PER_GUEST, STAFF_STATUSES, closeBar, countOpenForGuest, createOrder, getOrder,
@@ -95,12 +95,9 @@ app.get('/me', c => c.json({ role: role(c) }));
 // Bar Assistant reads
 // ---------------------------------------------------------------------------
 
-async function cocktail(env: Env, slug: string): Promise<Cocktail> {
-  const r = await baGet<any>(env, `/cocktails/${encodeURIComponent(slug)}?include=${COCKTAIL_INCLUDES}`);
-  const c = r.data ?? r;
+async function cocktail(env: Env, idOrSlug: string): Promise<Cocktail> {
   // Never serve a cocktail from another bar the token can see.
-  if (c.bar_id != null && String(c.bar_id) !== String(env.BA_BAR)) throw new BarAssistantError(404, 'Not found');
-  return fromBa(c);
+  return fromBa(await barCocktail(env, idOrSlug));
 }
 
 // Tonight's menu: Bar Assistant's menu (enabled categories only; inventory-aware items
@@ -108,31 +105,40 @@ async function cocktail(env: Env, slug: string): Promise<Cocktail> {
 async function menu(env: Env, who: Role | null) {
   const raw = await baGet<any>(env, `/menu?bar_id=${encodeURIComponent(env.BA_BAR)}`, { snapshot: true });
   const m = raw.data ?? raw;
-  const categories = await Promise.all((m.categories ?? [])
+  const cats = (m.categories ?? [])
     .filter((cat: any) => cat.is_enabled !== false)
-    .map(async (cat: any) => ({
+    .map((cat: any) => ({
       name: String(cat.name ?? ''),
-      items: (await Promise.all((cat.items ?? [])
-        .filter((item: any) => !(item.is_bar_inventory_aware && item.in_shelf === false))
-        .map(async (item: any) => {
-          const base = {
-            type: String(item.type ?? 'cocktail'),
-            id: item.id ?? null,
-            slug: null as string | null,
-            name: String(item.name ?? ''),
-            description: item.description ?? null,
-            price: item.price ?? null,
-            cocktail: null as Cocktail | null,
-          };
-          if (base.type !== 'cocktail' || base.id == null) return base;
-          try {
-            const full = await cocktail(env, String(base.id));
-            return { ...base, slug: full.slug, cocktail: viewFor(full, who) };
-          } catch {
-            return base;
-          }
-        }))),
-    })));
+      items: (cat.items ?? []).filter((item: any) => !(item.is_bar_inventory_aware && item.in_shelf === false)),
+    }));
+  // One bar-scoped request for every cocktail on the menu, instead of one per item.
+  const ids = cats.flatMap((cat: any) => cat.items)
+    .filter((item: any) => String(item.type ?? 'cocktail') === 'cocktail' && item.id != null)
+    .map((item: any) => String(item.id));
+  let recipes = new Map<string, any>();
+  try {
+    recipes = await barCocktailsByIds(env, ids, { snapshot: true });
+  } catch {
+    // Bar Assistant down and no snapshot: the menu still lists names.
+  }
+  const categories = cats.map((cat: any) => ({
+    name: cat.name,
+    items: cat.items.map((item: any) => {
+      const base = {
+        type: String(item.type ?? 'cocktail'),
+        id: item.id ?? null,
+        slug: null as string | null,
+        name: String(item.name ?? ''),
+        description: item.description ?? null,
+        price: item.price ?? null,
+        cocktail: null as Cocktail | null,
+      };
+      const rec = base.type === 'cocktail' && base.id != null ? recipes.get(String(base.id)) : undefined;
+      if (!rec) return base;
+      const full = fromBa(rec);
+      return { ...base, slug: full.slug, cocktail: viewFor(full, who) };
+    }),
+  }));
   return { updated_at: m.updated_at ?? null, categories: categories.filter((cat: any) => cat.items.length) };
 }
 
