@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { app } from '../src/app';
 import worker from '../src/index';
-import { parsePhotoPath, photoVersion, sniffImageType, upstreamUrls, warmPhotos } from '../src/photos';
+import { fetchFromBa, parsePhotoPath, photoVersion, sniffImageType, upstreamUrls, warmPhotos } from '../src/photos';
 import { JPEG, OTHER_BAR_COCKTAIL, SPEC_COCKTAIL, WEBP, makeEnv, makeR2, mockBa } from './helpers';
 
 const V = photoVersion(SPEC_COCKTAIL.images[0]);
@@ -137,7 +137,26 @@ describe('photo proxy', () => {
   });
 });
 
+describe('photo rate limit', () => {
+  it('limits only requests that would reach Bar Assistant', async () => {
+    await r2.put(`cocktails/final-ward-1/9-${V}/full`, JPEG, { httpMetadata: { contentType: 'image/jpeg' } });
+    env.PHOTO_LIMITER = { limit: async () => ({ success: false }) } as unknown as RateLimit;
+    expect((await get(FW)).status).toBe(200); // R2 copy: no limit
+    const r = await get(`${FW}/thumb`);         // would go to BA
+    expect(r.status).toBe(429);
+    expect(ba.calls).toEqual([]);
+  });
+});
+
 describe('helpers', () => {
+  it('stops at the subrequest budget', async () => {
+    const budget = { left: 1 };
+    const got = await fetchFromBa(env, { id: 9, url: 'https://ba.test/nope.jpg', file_path: 'cocktails/1/final-ward.jpg' }, 'full', budget);
+    expect(got).toBeNull();
+    expect(budget.left).toBe(0);
+    expect(ba.calls).toEqual(['https://ba.test/nope.jpg']);
+  });
+
   it('parses only canonical photo paths', () => {
     expect(parsePhotoPath('/api/v2/photos/final-ward-1/9-0a1b2c3d')).toEqual({ slug: 'final-ward-1', id: '9', ver: '0a1b2c3d', variant: 'full' });
     expect(parsePhotoPath('/api/v2/photos/final-ward-1/9-0a1b2c3d/thumb')?.variant).toBe('thumb');
@@ -184,5 +203,15 @@ describe('warmPhotos cron', () => {
     const res = await warmPhotos(env);
     expect(res.pruned).toBe(0);
     expect(r2.map.size).toBe(12); // 10 kept + 2 new
+  });
+
+  it('skips a photo that failed for a day, so it cannot starve the others', async () => {
+    ba.state.photoStatus = 500; // full-size fails, thumb works
+    const first = await warmPhotos(env);
+    expect(first).toMatchObject({ fetched: 1, failed: 1 });
+    ba.calls.length = 0;
+    const second = await warmPhotos(env);
+    expect(second).toMatchObject({ fetched: 0, failed: 0 });
+    expect(ba.calls.some(u => u.includes('/uploads/'))).toBe(false);
   });
 });

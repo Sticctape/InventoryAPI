@@ -56,6 +56,11 @@ namespace_id = "2002"
 simple = { limit = 3, period = 60 }
 
 [[ratelimits]]
+name = "PHOTO_LIMITER"
+namespace_id = "2004"
+simple = { limit = 120, period = 60 }
+
+[[ratelimits]]
 name = "ORDER_IP_LIMITER"
 namespace_id = "2003"
 simple = { limit = 30, period = 60 }

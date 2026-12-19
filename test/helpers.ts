@@ -29,6 +29,10 @@ export function makeKV() {
     get: async (k: string) => m.get(k) ?? null,
     put: async (k: string, v: string) => { m.set(k, v); },
     delete: async (k: string) => { m.delete(k); },
+    list: async ({ prefix = '' }: { prefix?: string } = {}) => ({
+      keys: [...m.keys()].filter(k => k.startsWith(prefix)).map(name => ({ name })),
+      list_complete: true,
+    }),
     map: m,
   };
 }
