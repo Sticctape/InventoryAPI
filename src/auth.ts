@@ -14,13 +14,13 @@ const TTL: Record<Role, number> = {
 const enc = new TextEncoder();
 const dec = new TextDecoder();
 
-function b64url(bytes: Uint8Array): string {
+export function b64url(bytes: Uint8Array): string {
   let s = '';
   for (const b of bytes) s += String.fromCharCode(b);
   return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
-function fromB64url(str: string): Uint8Array {
+export function fromB64url(str: string): Uint8Array {
   const pad = str.replace(/-/g, '+').replace(/_/g, '/').padEnd(Math.ceil(str.length / 4) * 4, '=');
   return Uint8Array.from(atob(pad), c => c.charCodeAt(0));
 }
@@ -61,7 +61,7 @@ export async function verifyToken(token: string | null, env: Env): Promise<Sessi
     if (!payload.exp || Date.now() / 1000 > payload.exp) return null;
     if (!ROLES.includes(payload.sub)) return null;
     if (String(payload.v ?? '') !== tokenVersion(payload.sub, env)) return null;
-    return { role: payload.sub, jti: String(payload.jti ?? '') };
+    return { role: payload.sub, jti: String(payload.jti ?? ''), exp: Number(payload.exp) };
   } catch {
     return null;
   }

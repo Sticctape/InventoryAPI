@@ -8,7 +8,8 @@
     "deploy": "wrangler deploy",
     "typecheck": "tsc --noEmit && tsc --noEmit -p test",
     "test": "vitest run",
-    "db:migrate": "wrangler d1 migrations apply streeter-api --remote"
+    "db:migrate": "wrangler d1 migrations apply streeter-api --remote",
+    "vapid:keys": "node scripts/vapid-keys.mjs"
   },
   "dependencies": {
     "hono": "^4.13.27"

@@ -27,11 +27,24 @@ export interface Env {
 
   // CORS
   ALLOWED_ORIGINS: string;        // comma-separated
+
+  // Realtime queue (Durable Object). Optional only so unit tests can run without it.
+  QUEUE_HUB?: DurableObjectNamespace;
+
+  // ntfy alert to the owner on each new order (skipped when NTFY_URL is unset).
+  NTFY_URL?: string;              // full topic URL, e.g. https://ntfy.example.com/streeters
+  NTFY_TOKEN?: string;            // optional access token, sent as Bearer
+
+  // Web Push to guests (push endpoints return 503 when these are unset).
+  VAPID_PUBLIC_KEY?: string;      // base64url, 65-byte uncompressed P-256 point
+  VAPID_PRIVATE_KEY?: string;     // base64url, 32-byte private scalar
+  VAPID_SUBJECT?: string;         // mailto:you@example.com
 }
 
 export interface Session {
   role: Role;
   jti: string;
+  exp: number;                    // unix seconds
 }
 
 export type AppEnv = { Bindings: Env; Variables: { session: Session | null } };

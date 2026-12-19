@@ -9,8 +9,9 @@ new site (Phase 3) cuts over.
 Bar Assistant (homelab, Cloudflare Tunnel; bar stays private)
         │  read-only personal access token
         ▼
-streeter-api Worker ── D1 (orders, bar nights) ── KV (last-good BA snapshots)
-        │
+streeter-api Worker ── D1 (orders, bar nights, push subscriptions) ── KV (last-good BA snapshots)
+        │        └── QueueHub Durable Object ── WebSocket ──▶ bar queue screen
+        │        └── ntfy (new order alert)   └── Web Push ──▶ guest phones (Ready / Declined)
         ▼
 streeter.cc site, friends' phones, bar queue screen
 ```
@@ -43,9 +44,135 @@ Bump `<ROLE>_TOKEN_VERSION` to sign out everyone with that role.
 | DELETE | `/orders/:id` | owner of order while Received; staff any open | marks Cancelled |
 | POST | `/orders/:id/status` | staff, owner | `{ status: Received\|Making\|Ready\|Picked Up\|Declined, reason? }` |
 | GET | `/queue` | staff, owner | open orders oldest first + last 20 finished |
+| POST | `/queue/ticket` | staff, owner | `{ ticket, expires_in: 30 }`: one-time ticket for `/queue/ws` |
+| GET | `/queue/ws?ticket=` | ticket holder | WebSocket upgrade; see "Realtime queue" |
+| GET | `/push/key` | public | `{ key }`: VAPID public key (503 if push is not configured) |
+| POST | `/push/subscribe` | any signed-in role | body is `PushSubscription.toJSON()`; up to 5 devices per session; 503 if not configured |
+| DELETE | `/push/subscribe` | any signed-in role | `{ endpoint }` removes that device; no body removes all of this session's devices |
 
 Responses with specs are `private, no-store`; public ones are cacheable. If Bar Assistant is down,
 `/menu`, `/bar` and the first page of `/cocktails` fall back to the last good copy in KV.
+
+## Realtime queue (WebSocket)
+
+The bar queue screen gets live updates over a WebSocket instead of polling `/queue` every 5 s.
+Browsers cannot send an `Authorization` header on a WebSocket upgrade, so the flow is:
+
+1. `POST /api/v2/queue/ticket` with the staff/owner token (`Authorization: Bearer ...`).
+   Response: `{ "ticket": "<43 chars>", "expires_in": 30 }`. The ticket works **once** and only for **30 seconds**.
+2. Open `wss://streeter.cc/api/v2/queue/ws?ticket=<ticket>` from a page on an allowed origin
+   (`ALLOWED_ORIGINS`). Do not request a subprotocol.
+3. Before upgrading, the Worker rejects with plain HTTP: `426` (not a WebSocket request),
+   `403` (missing or disallowed `Origin`), `401` (missing, used or expired ticket), `503` (hub not bound).
+   Browsers only see these as a failed connection (`close` with code 1006); get a fresh ticket before each attempt.
+4. After connecting, call `GET /api/v2/queue` once to load the current state, then apply events.
+   Do this again after every reconnect, since events sent while disconnected are not replayed.
+
+Server to client messages (JSON text frames):
+
+| `type` | Fields | When |
+| --- | --- | --- |
+| `hello` | `role`, `at` | right after connecting |
+| `order.created` | `order`, `at` | a guest placed an order |
+| `order.updated` | `order`, `at` | any status change, including `Cancelled` by a guest or staff |
+| `bar.opened` | `at` | `POST /bar/open` |
+| `bar.closed` | `at` | `POST /bar/close` |
+| `pong` | | reply to a ping |
+
+`order` has the same shape as `GET /orders/:id` (`id, guest_name, cocktail_slug, cocktail_name, qty, notes,
+status, status_reason, created_at, updated_at`); session hashes are never sent. `at` is an ISO timestamp.
+Ignore unknown types so new ones can be added later.
+
+Client to server: only `{"type":"ping"}`, answered with `{"type":"pong"}`. Send it every 30 s; if no pong
+arrives within 10 s, close and reconnect. Everything else is ignored: all changes go through the HTTP API.
+
+Close codes: `4001` means the staff session behind the ticket expired: sign in again. Any other close:
+reconnect with backoff (1 s, 2 s, 4 s ... up to 30 s) and a new ticket.
+
+**Always keep polling as a fallback.** While the socket is not open, poll `/queue` every 5 s as before;
+stop polling once it is open again. Guests' `/orders/mine` page keeps polling (every 10 s) and also gets
+Web Push (below).
+
+Example client:
+
+```js
+const API = 'https://streeter.cc/api/v2';
+
+function connectQueue(token, onEvent, onState) {
+  let ws, pingTimer, pongTimer, pollTimer, retry = 0, stopped = false;
+
+  const poll = async () => onState(await (await fetch(`${API}/queue`, { headers: { Authorization: `Bearer ${token}` } })).json());
+  const startPolling = () => { if (!pollTimer) { poll(); pollTimer = setInterval(poll, 5000); } };
+  const stopPolling = () => { clearInterval(pollTimer); pollTimer = null; };
+
+  async function open() {
+    startPolling();
+    try {
+      const r = await fetch(`${API}/queue/ticket`, { method: 'POST', headers: { Authorization: `Bearer ${token}` } });
+      if (!r.ok) throw new Error(`ticket ${r.status}`);
+      const { ticket } = await r.json();
+      ws = new WebSocket(`${API.replace(/^http/, 'ws')}/queue/ws?ticket=${encodeURIComponent(ticket)}`);
+    } catch { return reconnect(); }
+
+    ws.onopen = () => {
+      retry = 0;
+      stopPolling();
+      poll(); // full state once, then events
+      pingTimer = setInterval(() => {
+        ws.send('{"type":"ping"}');
+        pongTimer = setTimeout(() => ws.close(), 10000);
+      }, 30000);
+    };
+    ws.onmessage = e => {
+      const msg = JSON.parse(e.data);
+      if (msg.type === 'pong') return clearTimeout(pongTimer);
+      onEvent(msg); // order.created / order.updated / bar.opened / bar.closed / hello
+    };
+    ws.onclose = e => {
+      clearInterval(pingTimer); clearTimeout(pongTimer);
+      if (e.code === 4001) { stopped = true; startPolling(); return; } // session expired: sign in again
+      reconnect();
+    };
+  }
+
+  function reconnect() {
+    if (stopped) return;
+    startPolling();
+    setTimeout(open, Math.min(30000, 1000 * 2 ** retry++));
+  }
+
+  open();
+  return () => { stopped = true; stopPolling(); ws?.close(1000); };
+}
+```
+
+Internals: one `QueueHub` Durable Object (`idFromName('bar')`) holds the sockets with the WebSocket Hibernation
+API, so idle sockets cost nothing. Pings are answered by the runtime's auto-response without waking the object.
+The Worker notifies the hub after each order change or bar open/close via `waitUntil`, so the HTTP response
+never waits on it. Tickets are stored hashed in D1 (`ws_tickets`) and deleted when used. A socket is closed
+(`4001`) once the staff token that bought its ticket expires; bumping `STAFF_TOKEN_VERSION` does not close
+sockets that are already open (they end at the token's original expiry, at most 24 h).
+
+## Notifications
+
+**ntfy (new order alert to the owner).** When `NTFY_URL` is set, every new order is POSTed there:
+title `New order`, body like `Al: 2x Final Ward - less sweet`, priority `high`, tag `cocktail`.
+Failures are logged and never affect the order. Unset `NTFY_URL` turns it off.
+
+**Web Push (guest's phone, order Ready or Declined).** The site's service worker subscribes with the
+VAPID key from `/push/key` and sends the subscription to `POST /push/subscribe`. Subscriptions belong to the
+signed-in session and expire with its token. When staff set an order to `Ready` or `Declined`, every
+subscription of the guest who placed it gets a push; subscriptions the push service reports gone (404/410)
+are deleted. Only endpoints on the major push services (Google FCM, Mozilla, Apple, Windows WNS) are accepted.
+Payload the service worker receives (`event.data.json()`):
+
+```json
+{ "type": "order.status", "title": "Your drink is ready", "body": "2x Final Ward is ready at the bar",
+  "order": { "id": "A1B2C3D4E5", "status": "Ready", "status_reason": null, "cocktail_name": "Final Ward", "qty": 2 } }
+```
+
+Encryption (RFC 8291, aes128gcm) and VAPID (RFC 8292, ES256) are implemented with Web Crypto in `src/webpush.ts`
+and tested against the RFC 8291 test vector. On iPhone, Web Push only works after the site is added to the Home Screen.
 
 ## Setup (first time)
 
@@ -65,12 +192,36 @@ Responses with specs are `private, no-store`; public ones are cacheable. If Bar 
    ```
 6. In Bar Assistant: keep the bar **private** (public bars expose full specs at `/api/public/...`), build
    tonight's menu, and set `BA_BAR` to the bar's numeric id (`1` = Streeters Distillery).
-7. `npm run deploy`
+7. `npm run deploy`. The first deploy also creates the `QueueHub` Durable Object (migration tag `v1` in `wrangler.toml`).
+
+### Enable ntfy alerts (optional)
+
+1. Install the ntfy app on your phone and subscribe to a topic with a long random name (for example
+   `streeters-7f3k9q`) on your ntfy server, or on `https://ntfy.sh` if you do not run your own.
+2. In `wrangler.toml` under `[vars]`, set `NTFY_URL` to the full topic URL, e.g. `NTFY_URL = "https://ntfy.example.com/streeters-7f3k9q"`.
+3. If your ntfy server requires login, create an access token there (`ntfy token add <user>` or the web UI,
+   Account > Access tokens) and run `npx wrangler secret put NTFY_TOKEN`.
+4. `npm run deploy`, open the bar, place a test order, and check the alert arrives.
+
+### Enable Web Push (optional)
+
+1. Generate a key pair once: `npm run vapid:keys` (prints `VAPID_PUBLIC_KEY=...` and `VAPID_PRIVATE_KEY=...`).
+   `npx web-push generate-vapid-keys` gives keys in the same format if you prefer it.
+2. Store them as secrets, plus a contact address push services can reach you at:
+   ```bash
+   npx wrangler secret put VAPID_PUBLIC_KEY    # paste the public key
+   npx wrangler secret put VAPID_PRIVATE_KEY   # paste the private key
+   npx wrangler secret put VAPID_SUBJECT       # e.g. mailto:you@example.com
+   ```
+3. `npm run db:migrate` (applies `0002_realtime.sql` if not yet applied), then `npm run deploy`.
+4. Check `curl https://streeter.cc/api/v2/push/key` returns your public key.
+   Keep the same keys afterwards: changing them invalidates every existing subscription.
 
 ## Develop
 
 ```bash
 npm run typecheck
-npm test          # Vitest; D1 is emulated with node:sqlite, Bar Assistant is mocked
+npm test          # Vitest; D1 is emulated with node:sqlite, Bar Assistant, ntfy, push services and the
+                  # Durable Object are faked (`cloudflare:workers` is aliased to test/stubs in vitest.config.ts)
 npm run dev       # wrangler dev (put secrets in .dev.vars)
 ```

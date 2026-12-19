@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { cors } from 'hono/cors';
-import { QUEUE_ROLES, extractToken, roleForPassword, sha256Hex, signToken, verifyToken } from './auth';
+import { QUEUE_ROLES, b64url, extractToken, roleForPassword, sha256Hex, signToken, verifyToken } from './auth';
 import { BarAssistantError, COCKTAIL_INCLUDES, baGet } from './ba';
 import type { AppEnv, Env, Role } from './env';
 import {
@@ -9,17 +9,25 @@ import {
   openBar, openBarSession, ordersForGuest, publicOrder, queue, setStatus,
 } from './orders';
 import { type Cocktail, canSeeSpecs, fromBa, viewFor } from './views';
+import {
+  PUSH_STATUSES, broadcast, hubStub, ntfyNewOrder, pushOrderStatus, queueEvent, vapidKeys,
+} from './notify';
+import { isAllowedPushEndpoint, validKey } from './webpush';
+
+export { QueueHub } from './hub';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
-const app = new Hono<AppEnv>().basePath('/api/v2');
+export const app = new Hono<AppEnv>().basePath('/api/v2');
+
+const allowedOrigins = (env: Env) => env.ALLOWED_ORIGINS.split(',').map(o => o.trim()).filter(Boolean);
 
 // ---------------------------------------------------------------------------
 // Middleware
 // ---------------------------------------------------------------------------
 
 app.use('*', async (c, next) => {
-  const origins = c.env.ALLOWED_ORIGINS.split(',').map(o => o.trim()).filter(Boolean);
+  const origins = allowedOrigins(c.env);
   const origin = c.req.header('Origin');
   if (origin && !origins.includes(origin)) return c.json({ error: 'CORS origin not allowed' }, 403);
   return cors({
@@ -43,6 +51,16 @@ const ip = (c: Context<AppEnv>) => c.req.header('CF-Connecting-IP') || 'unknown'
 async function limited(limiter: RateLimit | undefined, key: string) {
   if (!limiter) return false;
   return !(await limiter.limit({ key })).success;
+}
+
+// Runs a side effect after the response (waitUntil). Failures are logged, never thrown.
+function defer(c: Context<AppEnv>, task: Promise<unknown>) {
+  const guarded = task.catch(err => console.error('Background task failed', err));
+  try {
+    c.executionCtx.waitUntil(guarded);
+  } catch {
+    // No execution context (unit tests without one): the promise still runs.
+  }
 }
 
 function cacheFor(c: Context<AppEnv>, seconds: number) {
@@ -203,12 +221,15 @@ function requireQueueRole(c: Context<AppEnv>) {
 app.post('/bar/open', async c => {
   const r = requireQueueRole(c);
   if (!r) return c.json({ error: 'Unauthorized' }, 401);
-  return c.json({ open: true, session: await openBar(c.env, r) });
+  const session = await openBar(c.env, r);
+  defer(c, broadcast(c.env, queueEvent('bar.opened')));
+  return c.json({ open: true, session });
 });
 
 app.post('/bar/close', async c => {
   if (!requireQueueRole(c)) return c.json({ error: 'Unauthorized' }, 401);
   await closeBar(c.env);
+  defer(c, broadcast(c.env, queueEvent('bar.closed')));
   return c.json({ open: false });
 });
 
@@ -251,6 +272,8 @@ app.post('/orders', async c => {
     bar_session_id: bar.id, session_hash: hash, guest_name: name,
     cocktail_slug: slug, cocktail_name: item.name, qty, notes,
   }, session.role);
+  defer(c, broadcast(c.env, queueEvent('order.created', order)));
+  defer(c, ntfyNewOrder(c.env, order!));
   c.header('Cache-Control', 'no-store');
   return c.json(publicOrder(order!), 201);
 });
@@ -284,7 +307,9 @@ app.delete('/orders/:id', async c => {
   } else if (!['Received', 'Making', 'Ready'].includes(order.status)) {
     return c.json({ error: 'Order already finished' }, 409);
   }
-  return c.json(publicOrder((await setStatus(c.env, order, 'Cancelled', session.role))!));
+  const updated = (await setStatus(c.env, order, 'Cancelled', session.role))!;
+  defer(c, broadcast(c.env, queueEvent('order.updated', updated)));
+  return c.json(publicOrder(updated));
 });
 
 app.post('/orders/:id/status', async c => {
@@ -296,7 +321,10 @@ app.post('/orders/:id/status', async c => {
   const status = typeof body?.status === 'string' ? body.status : '';
   if (!(STAFF_STATUSES as readonly string[]).includes(status)) return c.json({ error: 'Invalid status' }, 400);
   const reason = typeof body?.reason === 'string' ? body.reason.trim().slice(0, 120) || null : null;
-  return c.json(publicOrder((await setStatus(c.env, order, status, r, reason))!));
+  const updated = (await setStatus(c.env, order, status, r, reason))!;
+  defer(c, broadcast(c.env, queueEvent('order.updated', updated)));
+  if (PUSH_STATUSES.includes(updated.status)) defer(c, pushOrderStatus(c.env, updated));
+  return c.json(publicOrder(updated));
 });
 
 app.get('/queue', async c => {
@@ -312,6 +340,115 @@ app.get('/queue', async c => {
   });
 });
 
+// ---------------------------------------------------------------------------
+// Realtime queue: one-time WebSocket tickets
+// ---------------------------------------------------------------------------
+
+export const TICKET_TTL_MS = 30_000;
+
+// Browsers cannot send Authorization on a WebSocket upgrade, so staff trade their token for a
+// random ticket that is valid for 30 seconds and works once. Only its SHA-256 is stored.
+app.post('/queue/ticket', async c => {
+  const session = c.get('session');
+  if (!session || !QUEUE_ROLES.includes(session.role)) return c.json({ error: 'Unauthorized' }, 401);
+  const now = Date.now();
+  const ticket = b64url(crypto.getRandomValues(new Uint8Array(32)));
+  await c.env.DB.batch([
+    c.env.DB.prepare('DELETE FROM ws_tickets WHERE expires_at <= ?').bind(now),
+    c.env.DB.prepare('INSERT INTO ws_tickets (ticket_hash, role, session_exp, expires_at) VALUES (?, ?, ?, ?)')
+      .bind(await sha256Hex(ticket), session.role, session.exp, now + TICKET_TTL_MS),
+  ]);
+  c.header('Cache-Control', 'no-store');
+  return c.json({ ticket, expires_in: TICKET_TTL_MS / 1000 });
+});
+
+// Deletes the ticket (whatever its state) and returns its grant only if it was still valid.
+export async function consumeTicket(env: Env, ticket: string | null) {
+  if (!ticket || !/^[A-Za-z0-9_-]{43}$/.test(ticket)) return null;
+  const row = await env.DB.prepare('DELETE FROM ws_tickets WHERE ticket_hash = ? RETURNING role, session_exp, expires_at')
+    .bind(await sha256Hex(ticket)).first<{ role: Role; session_exp: number; expires_at: number }>();
+  if (!row || row.expires_at <= Date.now()) return null;
+  if (!QUEUE_ROLES.includes(row.role) || row.session_exp <= Date.now() / 1000) return null;
+  return { role: row.role, exp: row.session_exp };
+}
+
+// GET /api/v2/queue/ws?ticket=... Handled outside Hono so the 101 response (with its webSocket)
+// is passed through untouched by response middleware.
+export async function handleQueueSocket(req: Request, env: Env): Promise<Response> {
+  const json = (status: number, error: string) => Response.json({ error }, { status, headers: { 'Cache-Control': 'no-store' } });
+  if (req.method !== 'GET') return json(405, 'Method not allowed');
+  if (req.headers.get('Upgrade')?.toLowerCase() !== 'websocket') return json(426, 'Expected WebSocket upgrade');
+  const origin = req.headers.get('Origin');
+  if (!origin || !allowedOrigins(env).includes(origin)) return json(403, 'Origin not allowed');
+  const hub = hubStub(env);
+  if (!hub) return json(503, 'Realtime queue not configured');
+  const grant = await consumeTicket(env, new URL(req.url).searchParams.get('ticket'));
+  if (!grant) return json(401, 'Invalid or expired ticket');
+  const headers = new Headers(req.headers);
+  headers.set('X-Hub-Role', grant.role);
+  headers.set('X-Hub-Exp', String(grant.exp));
+  return hub.fetch('https://queue-hub/connect', { method: 'GET', headers });
+}
+
+// ---------------------------------------------------------------------------
+// Web Push (guests are told when their order is Ready or Declined)
+// ---------------------------------------------------------------------------
+
+export const MAX_PUSH_PER_SESSION = 5;
+
+app.get('/push/key', c => {
+  const keys = vapidKeys(c.env);
+  if (!keys) return c.json({ error: 'Push notifications are not configured' }, 503);
+  c.header('Cache-Control', 'public, max-age=3600');
+  return c.json({ key: keys.publicKey });
+});
+
+app.post('/push/subscribe', async c => {
+  const session = c.get('session');
+  if (!session) return c.json({ error: 'Unauthorized' }, 401);
+  if (!vapidKeys(c.env)) return c.json({ error: 'Push notifications are not configured' }, 503);
+  // Body is PushSubscription.toJSON(): { endpoint, expirationTime, keys: { p256dh, auth } }
+  const body = await c.req.json().catch(() => null) as { endpoint?: unknown; keys?: { p256dh?: unknown; auth?: unknown } } | null;
+  const endpoint = typeof body?.endpoint === 'string' ? body.endpoint : '';
+  const p256dh = body?.keys?.p256dh;
+  const auth = body?.keys?.auth;
+  if (!endpoint || endpoint.length > 1024 || !isAllowedPushEndpoint(endpoint)
+    || !validKey(p256dh, 65, 4) || !validKey(auth, 16)) {
+    return c.json({ error: 'Invalid push subscription' }, 400);
+  }
+  const hash = await sha256Hex(session.jti);
+  const now = Math.floor(Date.now() / 1000);
+  await c.env.DB.prepare('DELETE FROM push_subscriptions WHERE expires_at <= ?').bind(now).run();
+  const others = await c.env.DB.prepare('SELECT COUNT(*) AS n FROM push_subscriptions WHERE session_hash = ? AND endpoint != ?')
+    .bind(hash, endpoint).first<{ n: number }>();
+  if ((others?.n ?? 0) >= MAX_PUSH_PER_SESSION) return c.json({ error: 'Too many devices for this session' }, 429);
+  await c.env.DB.prepare(
+    `INSERT INTO push_subscriptions (endpoint, session_hash, p256dh, auth, expires_at) VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT (endpoint) DO UPDATE SET session_hash = excluded.session_hash, p256dh = excluded.p256dh,
+       auth = excluded.auth, expires_at = excluded.expires_at`,
+  ).bind(endpoint, hash, p256dh, auth, session.exp).run();
+  return c.json({ ok: true }, 201);
+});
+
+// Body { endpoint } removes that subscription; no body removes all of this session's subscriptions.
+app.delete('/push/subscribe', async c => {
+  const session = c.get('session');
+  if (!session) return c.json({ error: 'Unauthorized' }, 401);
+  const hash = await sha256Hex(session.jti);
+  const body = await c.req.json().catch(() => null) as { endpoint?: unknown } | null;
+  if (typeof body?.endpoint === 'string') {
+    await c.env.DB.prepare('DELETE FROM push_subscriptions WHERE endpoint = ? AND session_hash = ?').bind(body.endpoint, hash).run();
+  } else {
+    await c.env.DB.prepare('DELETE FROM push_subscriptions WHERE session_hash = ?').bind(hash).run();
+  }
+  return c.json({ ok: true });
+});
+
 app.notFound(c => c.json({ error: 'Not found' }, 404));
 
-export default app;
+export default {
+  fetch(req, env, ctx) {
+    if (new URL(req.url).pathname === '/api/v2/queue/ws') return handleQueueSocket(req, env);
+    return app.fetch(req, env, ctx);
+  },
+} satisfies ExportedHandler<Env>;
