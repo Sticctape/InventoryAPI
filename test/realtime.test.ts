@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { app, consumeTicket, handleQueueSocket } from '../src/index';
+import { app, consumeTicket, handleQueueSocket } from '../src/app';
 import { CLOSE_SESSION_EXPIRED, QueueHub } from '../src/hub';
 import { b64url } from '../src/auth';
 import { encryptPayload, isAllowedPushEndpoint, vapidAuthorization } from '../src/webpush';
@@ -441,5 +441,13 @@ describe('QueueHub', () => {
     expect((await h.fetch(new Request('https://queue-hub/connect'))).status).toBe(426);
     expect((await h.fetch(new Request('https://queue-hub/connect', { headers: { Upgrade: 'websocket' } }))).status).toBe(400);
     expect((await h.fetch(new Request('https://queue-hub/nope'))).status).toBe(404);
+  });
+});
+
+describe('entry module', () => {
+  // workerd refuses to start when the entry module has named exports other than handlers/classes.
+  it('exports only the default handler and Durable Object classes', async () => {
+    const mod = await import('../src/index');
+    expect(Object.keys(mod).sort()).toEqual(['QueueHub', 'default']);
   });
 });

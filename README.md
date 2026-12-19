@@ -198,7 +198,8 @@ and tested against the RFC 8291 test vector. On iPhone, Web Push only works afte
 
 1. Install the ntfy app on your phone and subscribe to a topic with a long random name (for example
    `streeters-7f3k9q`) on your ntfy server, or on `https://ntfy.sh` if you do not run your own.
-2. In `wrangler.toml` under `[vars]`, set `NTFY_URL` to the full topic URL, e.g. `NTFY_URL = "https://ntfy.example.com/streeters-7f3k9q"`.
+2. Store the full topic URL as a secret (not in `wrangler.toml`: this repo is public and anyone who knows a
+   ntfy.sh topic name can read it): `npx wrangler secret put NTFY_URL`, then paste e.g. `https://ntfy.sh/streeters-7f3k9q`.
 3. If your ntfy server requires login, create an access token there (`ntfy token add <user>` or the web UI,
    Account > Access tokens) and run `npx wrangler secret put NTFY_TOKEN`.
 4. `npm run deploy`, open the bar, place a test order, and check the alert arrives.
@@ -216,6 +217,19 @@ and tested against the RFC 8291 test vector. On iPhone, Web Push only works afte
 3. `npm run db:migrate` (applies `0002_realtime.sql` if not yet applied), then `npm run deploy`.
 4. Check `curl https://streeter.cc/api/v2/push/key` returns your public key.
    Keep the same keys afterwards: changing them invalidates every existing subscription.
+
+## Smoke test after a deploy
+
+`scripts/smoke.mjs` checks the live API and prints each check as it runs (Node.js 22+, no install needed):
+
+```bash
+node scripts/smoke.mjs                                    # public: bar, menu, list, detail, no spec leaks, bad password, CORS
+STAFF_PASSWORD=... FRIEND_PASSWORD=... node scripts/smoke.mjs   # + friend sees specs, staff queue, live WebSocket
+STAFF_PASSWORD=... CUSTOMER_PASSWORD=... node scripts/smoke.mjs --order   # + one test order, then cancels it (bar must be open)
+```
+
+Set `API_BASE` to test somewhere else (for example `API_BASE=http://127.0.0.1:8787/api/v2` against `npm run dev`).
+Read-only unless `--order` is passed.
 
 ## Develop
 

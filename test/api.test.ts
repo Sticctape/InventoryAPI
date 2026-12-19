@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { app } from '../src/index';
+import { app } from '../src/app';
 import { makeEnv, mockBa } from './helpers';
 import type { Env } from '../src/env';
 

@@ -20,9 +20,10 @@ ALLOWED_ORIGINS = "https://streeter.cc,https://www.streeter.cc"
 #   BA_ACCESS_CLIENT_ID, BA_ACCESS_CLIENT_SECRET optional, only if bar-api is ever put behind Access
 # Optional: OWNER_/STAFF_/FRIEND_/CUSTOMER_TOKEN_VERSION (must match streeter-pos)
 # Optional (Phase 4):
-#   NTFY_TOKEN                                  ntfy access token (Bearer); NTFY_URL goes in [vars]
+#   NTFY_URL                                    full ntfy topic URL. A secret, not a var: on ntfy.sh the
+#                                               topic name is the only thing protecting the alerts
+#   NTFY_TOKEN                                  ntfy access token (Bearer), only if your ntfy server needs login
 #   VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY, VAPID_SUBJECT   Web Push; see README
-# NTFY_URL = "https://ntfy.example.com/streeters"   # uncomment and set to enable new-order alerts
 
 [[d1_databases]]
 binding = "DB"
