@@ -8,7 +8,7 @@ export class BarAssistantError extends Error {
   constructor(public status: number, message: string) { super(message); }
 }
 
-function baHeaders(env: Env): HeadersInit {
+export function baHeaders(env: Env): HeadersInit {
   const h: Record<string, string> = {
     Accept: 'application/json',
     Authorization: `Bearer ${env.BA_TOKEN}`,
@@ -56,6 +56,8 @@ export async function baGet<T = unknown>(env: Env, path: string, opts: { snapsho
   }
 
   if (resp && resp.status === 404) throw new BarAssistantError(404, 'Not found');
+  // A cocktail in a bar the token's user is not in: BA says 403, the public should just see 404.
+  if (resp && resp.status === 403 && path.startsWith('/cocktails/')) throw new BarAssistantError(404, 'Not found');
 
   const snap = await env.CACHE.get(`ba:${path}`);
   if (snap) return JSON.parse(snap) as T;
@@ -71,3 +73,43 @@ async function maybeSnapshot(env: Env, path: string, body: string, cache: Cache 
 }
 
 export const COCKTAIL_INCLUDES = 'ingredients.ingredient,images,tags,glass,method';
+
+/**
+ * Cocktails by id, only those in env.BA_BAR, in one request (Bar Assistant's list endpoint is scoped to
+ * the Bar-Assistant-Bar-Id bar; its detail route is not). Ids that are not in the bar are simply absent.
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export async function barCocktailsByIds(env: Env, ids: string[], opts: { snapshot?: boolean } = {}): Promise<Map<string, any>> {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const out = new Map<string, any>();
+  const clean = [...new Set(ids.filter(id => /^\d{1,10}$/.test(id)))].sort((a, b) => Number(a) - Number(b));
+  for (let i = 0; i < clean.length; i += 100) {
+    const chunk = clean.slice(i, i + 100);
+    const params = new URLSearchParams({
+      bar_id: env.BA_BAR, 'filter[id]': chunk.join('|'), include: COCKTAIL_INCLUDES, per_page: String(chunk.length),
+    });
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const r = await baGet<any>(env, `/cocktails?${params}`, opts);
+    for (const c of r.data ?? []) if (chunk.includes(String(c?.id))) out.set(String(c.id), c);
+  }
+  return out;
+}
+
+/**
+ * One cocktail by id or slug, only if it belongs to env.BA_BAR. The list endpoint has no slug filter,
+ * so a slug is resolved with the detail route first (which sees every bar the token's user is in) and
+ * then confirmed against the bar-scoped list.
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export async function barCocktail(env: Env, idOrSlug: string): Promise<any> {
+  let id = idOrSlug;
+  if (!/^\d{1,10}$/.test(idOrSlug)) {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const r = await baGet<any>(env, `/cocktails/${encodeURIComponent(idOrSlug)}?include=images`);
+    id = String((r.data ?? r)?.id ?? '');
+    if (!/^\d{1,10}$/.test(id)) throw new BarAssistantError(404, 'Not found');
+  }
+  const c = (await barCocktailsByIds(env, [id])).get(id);
+  if (!c) throw new BarAssistantError(404, 'Not found');
+  return c;
+}

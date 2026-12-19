@@ -49,9 +49,27 @@ Bump `<ROLE>_TOKEN_VERSION` to sign out everyone with that role.
 | GET | `/push/key` | public | `{ key }`: VAPID public key (503 if push is not configured) |
 | POST | `/push/subscribe` | any signed-in role | body is `PushSubscription.toJSON()`; up to 5 devices per session; 503 if not configured |
 | DELETE | `/push/subscribe` | any signed-in role | `{ endpoint }` removes that device; no body removes all of this session's devices |
+| GET | `/photos/:slug/:imageId[/thumb]` | public | cocktail photo (full size or BA's ~400px webp thumb); see "Cocktail photos" |
 
 Responses with specs are `private, no-store`; public ones are cacheable. If Bar Assistant is down,
 `/menu`, `/bar` and the first page of `/cocktails` fall back to the last good copy in KV.
+
+## Cocktail photos
+
+Cocktail JSON carries `image` and `thumb` as same-origin paths (`/api/v2/photos/<slug>/<imageId>[/thumb]`)
+plus `placeholder` (Bar Assistant's ThumbHash). The Bar Assistant URL never reaches the browser.
+
+- **Allowlist:** a photo is fetched from Bar Assistant only if the image belongs to a cocktail in `BA_BAR`.
+  BA's cocktail detail route returns cocktails from every bar the token's user is in, so bar membership is
+  confirmed with the bar-scoped list endpoint (`filter[id]`). The same check now guards `/cocktails/:slug`.
+- **Caching:** edge cache (1 day) -> R2 bucket `streeter-photos` -> Bar Assistant. Browsers get
+  `max-age=1y, immutable` because a new photo gets a new image id, so a new URL.
+- **Homelab down:** photos already in R2 keep working. A cron (every 6 h) copies every public photo into R2
+  (up to 20 fetches per run) and deletes copies of cocktails or images that left the bar. It never deletes
+  when the cocktail list could not be read in full.
+- **Safety:** upstream URLs are only ever on the `BA_URL` host, redirects are not followed, bodies are capped
+  at 10 MB, and the type is taken from the file's magic bytes (JPEG, PNG, WebP, GIF, AVIF; never SVG/HTML).
+- Without the `PHOTOS` binding the proxy still works, from the edge cache and Bar Assistant only.
 
 ## Realtime queue (WebSocket)
 
@@ -192,7 +210,8 @@ and tested against the RFC 8291 test vector. On iPhone, Web Push only works afte
    ```
 6. In Bar Assistant: keep the bar **private** (public bars expose full specs at `/api/public/...`), build
    tonight's menu, and set `BA_BAR` to the bar's numeric id (`1` = Streeters Distillery).
-7. `npm run deploy`. The first deploy also creates the `QueueHub` Durable Object (migration tag `v1` in `wrangler.toml`).
+7. `npx wrangler r2 bucket create streeter-photos` (photo copies; binding `PHOTOS`).
+8. `npm run deploy`. The first deploy also creates the `QueueHub` Durable Object (migration tag `v1` in `wrangler.toml`).
 
 ### Enable ntfy alerts (optional)
 

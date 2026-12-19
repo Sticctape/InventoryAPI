@@ -1,5 +1,6 @@
 import { SPEC_ROLES } from './auth';
 import type { Role } from './env';
+import { photoPath, photoVersion } from './photos';
 
 export interface Ingredient {
   name: string;
@@ -14,7 +15,9 @@ export interface Cocktail {
   slug: string;
   name: string;
   description: string | null;
-  image: string | null;
+  image: string | null;        // same-origin photo proxy path, full size
+  thumb: string | null;        // same-origin photo proxy path, ~400px webp
+  placeholder: string | null;  // Bar Assistant ThumbHash (base64) for a blurred preview
   tags: string[];
   in_stock: boolean;
   ingredients: Ingredient[];
@@ -33,11 +36,17 @@ const nameOf = (x: any): string | null => (x == null ? null : typeof x === 'stri
 
 // Normalize a Bar Assistant v6 cocktail resource (authenticated or public shape).
 export function fromBa(c: any): Cocktail {
+  const slug = String(c.slug);
+  const photo = (c.images ?? []).find((i: any) => /^\d{1,10}$/.test(String(i?.id ?? '')));
+  const slugOk = /^[a-z0-9-]{1,120}$/.test(slug); // BA slugs are lowercase; the proxy only accepts those
   return {
-    slug: String(c.slug),
+    slug,
     name: String(c.name ?? ''),
     description: c.description ?? null,
-    image: c.images?.[0]?.url ?? null,
+    // Never the Bar Assistant URL: photos go through /api/v2/photos so BA stays private.
+    image: photo && slugOk ? photoPath(slug, photo.id, photoVersion(photo)) : null,
+    thumb: photo && slugOk ? photoPath(slug, photo.id, photoVersion(photo), 'thumb') : null,
+    placeholder: typeof photo?.placeholder_hash === 'string' && photo.placeholder_hash.length <= 200 ? photo.placeholder_hash : null,
     tags: Array.isArray(c.tags) ? c.tags.map((t: any) => String(nameOf(t) ?? '')) : [],
     in_stock: Boolean(c.in_bar_shelf),
     instructions: c.instructions ?? null,
@@ -62,7 +71,7 @@ export function canSeeSpecs(role: Role | null | undefined): boolean {
   return !!role && SPEC_ROLES.includes(role);
 }
 
-// Public gets names, photo, tags and ingredient names. Everything else stays server-side.
+// Public gets names, photos, tags and ingredient names. Everything else stays server-side.
 export function viewFor(c: Cocktail, role: Role | null | undefined): Cocktail {
   if (canSeeSpecs(role)) return c;
   return {
@@ -70,6 +79,8 @@ export function viewFor(c: Cocktail, role: Role | null | undefined): Cocktail {
     name: c.name,
     description: c.description,
     image: c.image,
+    thumb: c.thumb,
+    placeholder: c.placeholder,
     tags: c.tags,
     in_stock: c.in_stock,
     ingredients: c.ingredients.map(i => ({ name: i.name, optional: i.optional })),

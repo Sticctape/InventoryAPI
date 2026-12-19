@@ -3,6 +3,7 @@ export type Role = 'owner' | 'staff' | 'friend' | 'customer';
 export interface Env {
   DB: D1Database;
   CACHE: KVNamespace;
+  PHOTOS?: R2Bucket;              // durable copy of public cocktail photos (optional: proxy still works without it)
   LOGIN_LIMITER?: RateLimit;
   ORDER_LIMITER?: RateLimit;
   ORDER_IP_LIMITER?: RateLimit;
