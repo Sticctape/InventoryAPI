@@ -1,0 +1,50 @@
+export type Role = 'owner' | 'staff' | 'friend' | 'customer';
+
+export interface Env {
+  DB: D1Database;
+  CACHE: KVNamespace;
+  LOGIN_LIMITER?: RateLimit;
+  ORDER_LIMITER?: RateLimit;
+  ORDER_IP_LIMITER?: RateLimit;
+
+  // Bar Assistant (v6). The bar stays private; the Worker reads it with a read-only token.
+  BA_URL: string;                 // e.g. https://bar-api.streeter.cc
+  BA_BAR: string;                 // numeric bar id
+  BA_TOKEN: string;               // personal access token: cocktails.read, ingredients.read, bars.read, menu.read
+  BA_ACCESS_CLIENT_ID?: string;   // optional Cloudflare Access service token, if the API host is ever put behind Access
+  BA_ACCESS_CLIENT_SECRET?: string;
+
+  // Auth
+  JWT_SECRET: string;
+  OWNER_PASSWORD?: string;
+  STAFF_PASSWORD?: string;
+  FRIEND_PASSWORD?: string;
+  CUSTOMER_PASSWORD?: string;
+  OWNER_TOKEN_VERSION?: string;
+  STAFF_TOKEN_VERSION?: string;
+  FRIEND_TOKEN_VERSION?: string;
+  CUSTOMER_TOKEN_VERSION?: string;
+
+  // CORS
+  ALLOWED_ORIGINS: string;        // comma-separated
+
+  // Realtime queue (Durable Object). Optional only so unit tests can run without it.
+  QUEUE_HUB?: DurableObjectNamespace;
+
+  // ntfy alert to the owner on each new order (skipped when NTFY_URL is unset).
+  NTFY_URL?: string;              // full topic URL, e.g. https://ntfy.example.com/streeters
+  NTFY_TOKEN?: string;            // optional access token, sent as Bearer
+
+  // Web Push to guests (push endpoints return 503 when these are unset).
+  VAPID_PUBLIC_KEY?: string;      // base64url, 65-byte uncompressed P-256 point
+  VAPID_PRIVATE_KEY?: string;     // base64url, 32-byte private scalar
+  VAPID_SUBJECT?: string;         // mailto:you@example.com
+}
+
+export interface Session {
+  role: Role;
+  jti: string;
+  exp: number;                    // unix seconds
+}
+
+export type AppEnv = { Bindings: Env; Variables: { session: Session | null } };
