@@ -129,7 +129,8 @@ describe('orders', () => {
     const owner = (await login('own')).token;
     const guest = (await login('cus')).token;
     const other = (await login('cus')).token;
-    expect((await call('POST', '/bar/open', undefined, guest)).status).toBe(401);
+    expect((await call('POST', '/bar/open', undefined, guest)).status).toBe(403);
+    expect((await call('POST', '/bar/open')).status).toBe(401);
     expect((await call('POST', '/bar/open', undefined, owner)).status).toBe(200);
     expect(((await (await call('GET', '/bar')).json()) as any).open).toBe(true);
 
@@ -140,7 +141,7 @@ describe('orders', () => {
     expect(order.status).toBe('Received');
     expect(order.session_hash).toBeUndefined();
 
-    expect((await call('GET', '/queue', undefined, guest)).status).toBe(401);
+    expect((await call('GET', '/queue', undefined, guest)).status).toBe(403);
     const q = await (await call('GET', '/queue', undefined, owner)).json() as any;
     expect(q.orders.open).toHaveLength(1);
 

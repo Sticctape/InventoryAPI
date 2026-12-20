@@ -9,7 +9,7 @@ new site (Phase 3) cuts over.
 Bar Assistant (homelab, Cloudflare Tunnel; bar stays private)
         │  read-only personal access token
         ▼
-streeter-api Worker ── D1 (orders, bar nights, push subscriptions) ── KV (last-good BA snapshots)
+streeter-api Worker ── D1 (tabs, rounds, items, bar nights, push subscriptions) ── KV (last-good BA snapshots)
         │        └── QueueHub Durable Object ── WebSocket ──▶ bar queue screen
         │        └── ntfy (new order alert)   └── Web Push ──▶ guest phones (Ready / Declined)
         ▼
@@ -31,7 +31,7 @@ Bump `<ROLE>_TOKEN_VERSION` to sign out everyone with that role.
 
 | Method | Path | Who | Notes |
 | --- | --- | --- | --- |
-| POST | `/login` | anyone | `{ password }` → `{ role, token }`; 20/min/IP |
+| POST | `/login` | anyone | `{ password }` → `{ role, token }`; 60/min/IP |
 | GET | `/me` | anyone | current role |
 | GET | `/bar` | public | name, description, image, `open` |
 | GET | `/menu` | public | tonight's BA menu, each cocktail filtered by role |
@@ -50,6 +50,84 @@ Bump `<ROLE>_TOKEN_VERSION` to sign out everyone with that role.
 | POST | `/push/subscribe` | any signed-in role | body is `PushSubscription.toJSON()`; up to 5 devices per session; 503 if not configured |
 | DELETE | `/push/subscribe` | any signed-in role | `{ endpoint }` removes that device; no body removes all of this session's devices |
 | GET | `/photos/:slug/:imageId[/thumb]` | public | cocktail photo (full size or BA's ~400px webp thumb); see "Cocktail photos" |
+
+`GET /bar` also returns the POS v2 bar-night state (`night_id`, `paused`, `pause_message`, `eighty_six`), and
+every cocktail in `GET /menu` carries `eighty_six: boolean`. `POST /push/subscribe` with an `X-Tab-Key` header
+binds the subscription to that tab (it then outlives the login, 30 days). The `/orders*` endpoints above are
+the legacy queue and stay until the new site is live. The staff-only endpoints above (`/bar/open`, `/bar/close`,
+`/orders/:id/status`, `/queue`, `/queue/ticket`) answer 401 when not signed in and 403 when signed in without a
+staff role (so the site does not treat a guest's login as dead).
+
+Rate limits are sized for a house party where every guest shares one home IP: per IP `LOGIN_LIMITER` 60/min,
+`TAB_LIMITER` 30/min, `ORDER_IP_LIMITER` 60/min, `PIN_LIMITER` 20/min (also per tab for PIN changes); per tab (POS
+v2) or per login (legacy `/orders`) `ORDER_LIMITER` 6/min. PINs are PBKDF2-SHA256, 20k iterations, stored as
+`pbkdf2$<iterations>$<hex>` (a bare hex hash is read as the earlier 100k format); the 5-wrong-PINs lockout is what
+protects a 4-digit PIN.
+
+## POS v2 (tabs, rounds, custom requests)
+
+The full contract (shapes, codes, status names) is `pos-api-contract.md` in the project files; this is the map.
+All POS responses are `Cache-Control: no-store`; errors are `{ error, code, ... }`.
+**[tab]** = signed in + `X-Tab-Key` (missing/unknown: 401 `tab_required`, banned: 403 `tab_banned`).
+
+| Method | Path | Who | Notes |
+| --- | --- | --- | --- |
+| POST | `/tabs` | signed in | `{ name, pin? }` -> 201 `{ tab, tab_key }`; `TAB_LIMITER` per IP |
+| GET / PATCH | `/tabs/me` | [tab] | PATCH `{ name?, pin?: "1234" \| null }`; setting a PIN is limited per tab (`PIN_LIMITER`) |
+| POST | `/tabs/recover` | signed in | `{ code, pin }` -> new key; 401 `bad_pin`; 5 wrong PINs per code per hour -> 429 `locked`; `PIN_LIMITER` per IP |
+| POST | `/tabs/me/forget` | [tab] | optional `{ endpoint }`; drops this device's key, that push subscription, and the tab's subscriptions made by this login |
+| GET | `/tabs/me/receipt?night=<id>\|all` | [tab] | joke receipt, always $0.00 due |
+| GET | `/tabs?q=` | owner | last 200 tabs by activity |
+| PATCH / DELETE | `/tabs/:id` | owner | `{ name?, banned? }`; DELETE removes the tab and all its history |
+| POST | `/tabs/:id/merge` | owner | `{ into }` moves rounds, keys and push subscriptions, deletes the source |
+| POST | `/rounds` | [tab] | `Idempotency-Key` header required; 1-6 items (menu or custom); see checks below |
+| GET | `/rounds/mine` | [tab] | `{ tab, open, history }`: `open` = rounds of the current open night with an open item; everything else is history (up to 30 nights) |
+| DELETE | `/items/:id` | [tab] | cancel own item while `received`/`needs_reply`, else 409 `in_progress` |
+| POST | `/items/:id/reply` | [tab] | answer the bartender's question (`needs_reply` -> `received`) |
+| POST | `/items/:id/rating` | [tab] | `{ rating: -1\|0\|1 }` on a completed item |
+| GET | `/queue?v=2` | staff | `{ bar, open, done }` (also with header `X-POS: 2`); without it `/queue` keeps the legacy shape |
+| POST | `/items/:id/status` | staff | `{ status, version, reason? }`; enforced transitions, 409 `stale` / `bad_transition` |
+| POST | `/items/:id/ask` | staff | `{ message, version }` question on a custom item |
+| POST | `/items/:id/made` | staff | `{ slug?, name?, version? }` what was actually made; one of slug/name required (400); 409 `bad_transition` on cancelled/declined, 409 `stale` on a version mismatch |
+| POST | `/rounds/:id/priority` | staff | `{ priority }` |
+| POST | `/items/:id/save-to-ba` | owner | completed custom -> draft cocktail in `BA_DRAFT_BAR` (needs `BA_WRITE_TOKEN`, else 503) |
+| POST | `/bar/pause` | staff | `{ paused, message? }` |
+| POST | `/menu/86` | staff | `{ slug, out }` per night |
+| POST | `/bar/close` | staff | `{ open_items?: 'cancel'\|'complete' }`; open items and no choice -> 409 `open_items`. No body at all (legacy site) closes and cancels leftovers |
+| GET | `/stats/nights`, `/stats/nights/:id`, `/stats/export.csv?night=<id>` or `?from=&to=` | owner | per-night summary and CSV (formula-injection safe). `night` wins over from/to. `from`/`to` are full ISO instants or `YYYY-MM-DD` (UTC; a bare `to` date includes that whole day); bounds compare against the item's `created_at` |
+
+**Round checks, in order:** same `Idempotency-Key` from the tab within 24 h returns the original round (200), and
+every refusal below re-checks the key first, so a parallel retry gets the round rather than an error (replays never
+count against the rate limits);
+bar open (409 `closed`); not paused (409 `paused`); `ORDER_LIMITER` per tab and `ORDER_IP_LIMITER` per IP (429
+`rate_limited`); every menu slug on tonight's menu and not 86'd (409 `unavailable` with `items`/`names`, whole round
+rejected); at most 1 open custom per tab (409 `custom_limit`); at most 8 open items per tab, staff/owner exempt (429
+`too_many_open`). The insert itself re-checks open/paused/86/limits in SQL, so a race between the checks and the write
+cannot slip through. Customs never need Bar Assistant, so they work while the homelab is down.
+
+**Status changes are race-safe.** Each write is `UPDATE ... WHERE id = ? AND status = ? AND version = ?` in one D1
+batch with its `item_events` audit row (inserted under the same condition), so two bartenders tapping at once, or a
+guest cancelling while the bartender starts making it, can never both win. Undo windows: completed -> ready and
+declined/cancelled -> received only within 10 minutes, and only while that night is open (else `detail: "night_closed"`).
+
+**Cron** (`*/5 * * * *`, dispatched in `src/cron.ts`; the photo job keeps `17 */6 * * *`): Ready items older than
+30 min become completed (`status_reason: "auto"`); a night opened 4+ h ago with no round, item change,
+open/pause/86 action or legacy `/orders` order created/updated in the last 4 h is closed and its leftovers cancelled
+("Bar closed"). The legacy `POST /orders` also honours pause (409, pause message) and the night's 86 list (409). Thresholds are constants
+in `src/pos.ts`.
+
+**Realtime events** on the QueueHub socket (in addition to the legacy `order.*`, `bar.opened`, `bar.closed`):
+`round.created {round}`, `item.updated {item, round_id}`, `round.updated {round}`, `bar.updated {bar}`,
+`tab.updated {tab_id}` (rename/ban/merge/delete). Unknown types mean "refetch".
+
+**ntfy:** one message per round, e.g. `Mike #K7QD: 2x Paloma, Custom (smoky, strong)` plus `avoid:` and `note:`
+lines. Rounds with a custom request get `Priority: high` and the `sparkles` tag; others `default`.
+
+**Web Push** to every subscription bound to the tab (none for banned tabs) when an item becomes `ready`, `declined`,
+`needs_reply` (with the question) or is `cancelled` by staff (a guest's own cancel is not pushed). Closing the bar
+with leftovers cancelled (by staff or the idle auto-close) sends one push per tab: "Bar closed - sorry, that one
+didn't get made". Payload: `{ type: "item.status", title, body, url: "/orders", item: { id, round_id, status,
+status_reason, cocktail_name, made_name, custom } }`, `Topic` = item id.
 
 Responses with specs are `private, no-store`; public ones are cacheable. If Bar Assistant is down,
 `/menu`, `/bar` and the first page of `/cocktails` fall back to the last good copy in KV.
@@ -224,6 +302,19 @@ and tested against the RFC 8291 test vector. On iPhone, Web Push only works afte
    Account > Access tokens) and run `npx wrangler secret put NTFY_TOKEN`.
 4. `npm run deploy`, open the bar, place a test order, and check the alert arrives.
 
+### Enable "save custom drink to Bar Assistant" (optional)
+
+1. In Bar Assistant, sign in as a user who is an **admin or general member of the draft bar** (bar 2, "Bar Back"),
+   and create a personal access token with `cocktails.write` and `cocktails.read`.
+2. `npx wrangler secret put BA_WRITE_TOKEN`. `BA_DRAFT_BAR` (default `"2"`) is a var in `wrangler.toml`.
+3. The Worker calls `POST /api/cocktails` with `Bar-Assistant-Bar-Id: 2`, `name`, `instructions` (a placeholder,
+   BA requires it), `description` (the request and the chat) and no ingredients (BA allows none), then reads the new
+   cocktail's id from the `Location` slug. Without the secret the endpoint answers 503 `not_configured`.
+4. If the create call fails in a way that may still have created the cocktail (network error, 5xx, redirect,
+   unreadable `Location`), the Worker searches the draft bar for a cocktail with exactly that name and adopts it.
+   If it isn't found, the item's save claim is kept and expires after 2 minutes, so a retry then cannot create a
+   duplicate of a slow save (a retry after the claim expired searches again first).
+
 ### Enable Web Push (optional)
 
 1. Generate a key pair once: `npm run vapid:keys` (prints `VAPID_PUBLIC_KEY=...` and `VAPID_PRIVATE_KEY=...`).
@@ -238,6 +329,18 @@ and tested against the RFC 8291 test vector. On iPhone, Web Push only works afte
 4. Check `curl https://streeter.cc/api/v2/push/key` returns your public key.
    Keep the same keys afterwards: changing them invalidates every existing subscription.
 
+## Deploying POS v2
+
+1. `npx wrangler d1 migrations apply streeter-api --remote` (applies `0003_pos_v2.sql`; additive, the legacy
+   `orders` table is untouched).
+2. `npm run deploy`. This also adds the `*/5 * * * *` cron and the `TAB_LIMITER` (2005) / `PIN_LIMITER` (2006) rate limits.
+3. Optional: `npx wrangler secret put BA_WRITE_TOKEN` (see above).
+4. `STAFF_PASSWORD=... CUSTOMER_PASSWORD=... node scripts/smoke.mjs` (non-destructive POS checks), and with the
+   bar open `CUSTOMER_PASSWORD=... OWNER_PASSWORD=... node scripts/smoke.mjs --pos` for one round trip.
+
+The deployed (old) site keeps working: `/queue` serves the legacy shape unless `?v=2`, and `POST /bar/close` without
+a body behaves as before.
+
 ## Smoke test after a deploy
 
 `scripts/smoke.mjs` checks the live API and prints each check as it runs (Node.js 22+, no install needed):
@@ -249,7 +352,8 @@ STAFF_PASSWORD=... CUSTOMER_PASSWORD=... node scripts/smoke.mjs --order   # + on
 ```
 
 Set `API_BASE` to test somewhere else (for example `API_BASE=http://127.0.0.1:8787/api/v2` against `npm run dev`).
-Read-only unless `--order` is passed.
+Read-only unless `--order` or `--pos` is passed. `--pos` opens a tab named "Smoke test", sends one custom round
+(you get an ntfy), cancels it, and deletes the tab when `OWNER_PASSWORD` is set.
 
 ## Develop
 

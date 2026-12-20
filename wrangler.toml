@@ -12,6 +12,7 @@ routes = [
 BA_URL = "https://bar-api.streeter.cc"
 BA_BAR = "1"  # Bar Assistant bar id (1 = Streeters Distillery)
 ALLOWED_ORIGINS = "https://streeter.cc,https://www.streeter.cc"
+BA_DRAFT_BAR = "2"  # Bar Assistant bar that saved custom drinks go to (2 = Bar Back, not public)
 
 # Secrets (`npx wrangler secret put <NAME>`):
 #   JWT_SECRET                                  shared with streeter-pos and inventory
@@ -24,6 +25,9 @@ ALLOWED_ORIGINS = "https://streeter.cc,https://www.streeter.cc"
 #                                               topic name is the only thing protecting the alerts
 #   NTFY_TOKEN                                  ntfy access token (Bearer), only if your ntfy server needs login
 #   VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY, VAPID_SUBJECT   Web Push; see README
+# Optional (POS v2):
+#   BA_WRITE_TOKEN                              Bar Assistant PAT for "save custom drink to BA": cocktails.write +
+#                                               cocktails.read; its user must be admin/general member of BA_DRAFT_BAR
 
 [[d1_databases]]
 binding = "DB"
@@ -42,18 +46,20 @@ binding = "PHOTOS"
 bucket_name = "streeter-photos"
 
 # Every 6 hours: copy new public photos into R2 and prune photos of cocktails no longer in the bar.
+# Every 5 minutes: POS jobs (auto-complete Ready drinks after 30 min, auto-close an idle bar night).
+# src/cron.ts dispatches on the cron string, so keep these two in sync with POS_CRON / PHOTO_CRON there.
 [triggers]
-crons = ["17 */6 * * *"]
+crons = ["17 */6 * * *", "*/5 * * * *"]
 
 [[ratelimits]]
 name = "LOGIN_LIMITER"
 namespace_id = "2001"
-simple = { limit = 20, period = 60 }
+simple = { limit = 60, period = 60 }
 
 [[ratelimits]]
 name = "ORDER_LIMITER"
 namespace_id = "2002"
-simple = { limit = 3, period = 60 }
+simple = { limit = 6, period = 60 }
 
 [[ratelimits]]
 name = "PHOTO_LIMITER"
@@ -63,7 +69,20 @@ simple = { limit = 120, period = 60 }
 [[ratelimits]]
 name = "ORDER_IP_LIMITER"
 namespace_id = "2003"
+simple = { limit = 60, period = 60 }
+
+# Sized for a house party where every guest shares one home IP: the per-IP limits are generous and the
+# real guards are per tab / per session (ORDER_LIMITER) and per tab code (5 wrong PINs / hour).
+# POS v2: new tabs per IP; PIN recovery per IP and PIN changes per tab (PATCH /tabs/me).
+[[ratelimits]]
+name = "TAB_LIMITER"
+namespace_id = "2005"
 simple = { limit = 30, period = 60 }
+
+[[ratelimits]]
+name = "PIN_LIMITER"
+namespace_id = "2006"
+simple = { limit = 20, period = 60 }
 
 # Realtime bar queue: one QueueHub instance holds the staff WebSockets (Hibernation API).
 [[durable_objects.bindings]]

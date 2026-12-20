@@ -129,8 +129,8 @@ const hubEvents = () => hubCalls.filter(h => h.url.endsWith('/broadcast')).map(h
 describe('queue tickets', () => {
   it('only staff and owner can get one', async () => {
     expect((await call('POST', '/queue/ticket')).status).toBe(401);
-    expect((await call('POST', '/queue/ticket', undefined, await login('cus'))).status).toBe(401);
-    expect((await call('POST', '/queue/ticket', undefined, await login('frd'))).status).toBe(401);
+    expect((await call('POST', '/queue/ticket', undefined, await login('cus'))).status).toBe(403);
+    expect((await call('POST', '/queue/ticket', undefined, await login('frd'))).status).toBe(403);
     for (const pw of ['stf', 'own']) {
       const r = await call('POST', '/queue/ticket', undefined, await login(pw));
       expect(r.status).toBe(200);
@@ -200,7 +200,8 @@ describe('queue events and ntfy', () => {
     await call('POST', '/bar/close', undefined, owner);
     await settle();
 
-    const events = hubEvents();
+    // POS v2 also sends bar.updated on open/close; legacy clients ignore it.
+    const events = hubEvents().filter(e => e.type !== 'bar.updated');
     expect(events.map(e => [e.type, e.order?.status])).toEqual([
       ['bar.opened', undefined],
       ['order.created', 'Received'],

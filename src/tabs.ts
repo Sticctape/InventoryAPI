@@ -1,0 +1,269 @@
+// Tabs: a guest's identity across logins, devices and nights.
+//   - tab key: 32 random bytes (43 chars base64url) kept on the phone; only its SHA-256 is stored.
+//   - code: 4 chars shown as "#K7QD"; with an optional 4-digit PIN it recovers the tab on a new device.
+import { b64url, sha256Hex } from './auth';
+import type { Env } from './env';
+import { newId } from './orders';
+
+export const TAB_CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; // no 0 O 1 I L
+export const TAB_NAME_MAX = 40;
+export const PIN_ITERATIONS = 20_000;
+export const LEGACY_PIN_ITERATIONS = 100_000;
+export const PIN_LOCK_FAILURES = 5;
+export const PIN_LOCK_WINDOW_MS = 3600_000;
+export const LAST_SEEN_EVERY_MS = 5 * 60_000;
+
+export interface TabRow {
+  id: string;
+  name: string;
+  code: string;
+  pin_hash: string | null;
+  pin_salt: string | null;
+  banned: number;
+  created_at: string;
+  last_seen_at: string;
+}
+
+export interface Tab {
+  id: string;
+  name: string;
+  code: string;
+  has_pin: boolean;
+  banned: boolean;
+  created_at: string;
+  drinks_tonight: number;
+}
+
+const enc = new TextEncoder();
+const now = () => new Date().toISOString();
+
+export function isTabKey(key: unknown): key is string {
+  return typeof key === 'string' && /^[A-Za-z0-9_-]{43}$/.test(key);
+}
+
+export function isPin(pin: unknown): pin is string {
+  return typeof pin === 'string' && /^\d{4}$/.test(pin);
+}
+
+export function normalizeCode(code: unknown): string {
+  return typeof code === 'string' ? code.trim().replace(/^#/, '').toUpperCase() : '';
+}
+
+export function isTabCode(code: string): boolean {
+  return code.length === 4 && [...code].every(ch => TAB_CODE_ALPHABET.includes(ch));
+}
+
+export function randomCode(): string {
+  // Rejection sampling keeps every character equally likely.
+  const out: string[] = [];
+  while (out.length < 4) {
+    for (const b of crypto.getRandomValues(new Uint8Array(8))) {
+      if (b < 248 && out.length < 4) out.push(TAB_CODE_ALPHABET[b % 31]!);
+    }
+  }
+  return out.join('');
+}
+
+const hex = (bytes: Uint8Array) => Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+const unhex = (s: string) => Uint8Array.from(s.match(/../g) ?? [], h => Number.parseInt(h, 16));
+
+// Stored as "pbkdf2$<iterations>$<hex>" so the cost can change without breaking stored hashes. A
+// 4-digit PIN's real protection is the lockout (5 wrong per code per hour), not hash cost, and Workers
+// CPU time is limited, so 20k iterations. A bare 64-char hex hash is the earlier 100k format.
+export async function pinHash(pin: string, saltHex: string, iterations = PIN_ITERATIONS): Promise<string> {
+  const key = await crypto.subtle.importKey('raw', enc.encode(pin), 'PBKDF2', false, ['deriveBits']);
+  const bits = await crypto.subtle.deriveBits(
+    { name: 'PBKDF2', hash: 'SHA-256', salt: unhex(saltHex), iterations }, key, 256,
+  );
+  return `pbkdf2$${iterations}$${hex(new Uint8Array(bits))}`;
+}
+
+// The iteration count of a stored hash, or null if the format is unknown.
+export function pinIterations(stored: string): number | null {
+  if (/^[0-9a-f]{64}$/.test(stored)) return LEGACY_PIN_ITERATIONS;
+  const m = /^pbkdf2\$(\d{4,7})\$[0-9a-f]{64}$/.exec(stored);
+  const n = m ? Number(m[1]) : NaN;
+  return Number.isInteger(n) && n >= 1000 && n <= 1_000_000 ? n : null;
+}
+
+export async function newPin(pin: string) {
+  const salt = hex(crypto.getRandomValues(new Uint8Array(16)));
+  return { pin_salt: salt, pin_hash: await pinHash(pin, salt) };
+}
+
+function timingSafeEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
+// Always runs PBKDF2 once, also for tabs without a PIN, so timing does not tell them apart.
+export async function pinMatches(tab: TabRow | null, pin: string): Promise<boolean> {
+  const salt = tab?.pin_salt ?? '00'.repeat(16);
+  const stored = tab?.pin_hash ?? null;
+  const iterations = (stored && pinIterations(stored)) || PIN_ITERATIONS;
+  const got = await pinHash(pin, salt, iterations);
+  if (!stored) return false;
+  const want = stored.startsWith('pbkdf2$') ? stored : `pbkdf2$${iterations}$${stored}`;
+  return timingSafeEqual(got, want);
+}
+
+export async function drinksTonight(env: Env, tabIds: string[]): Promise<Map<string, number>> {
+  const out = new Map<string, number>();
+  if (!tabIds.length) return out;
+  const night = await env.DB.prepare('SELECT id FROM bar_sessions WHERE closed_at IS NULL ORDER BY opened_at DESC LIMIT 1').first<{ id: string }>();
+  if (!night) return out;
+  for (let i = 0; i < tabIds.length; i += 90) {
+    const chunk = tabIds.slice(i, i + 90);
+    const rows = (await env.DB.prepare(
+      `SELECT tab_id, COUNT(*) AS n FROM items WHERE night_id = ? AND status NOT IN ('declined','cancelled')
+       AND tab_id IN (${chunk.map(() => '?').join(',')}) GROUP BY tab_id`,
+    ).bind(night.id, ...chunk).all<{ tab_id: string; n: number }>()).results;
+    for (const r of rows) out.set(r.tab_id, r.n);
+  }
+  return out;
+}
+
+export function publicTab(t: TabRow, drinks = 0): Tab {
+  return {
+    id: t.id, name: t.name, code: t.code, has_pin: !!t.pin_hash, banned: !!t.banned,
+    created_at: t.created_at, drinks_tonight: drinks,
+  };
+}
+
+export async function tabView(env: Env, t: TabRow): Promise<Tab> {
+  return publicTab(t, (await drinksTonight(env, [t.id])).get(t.id) ?? 0);
+}
+
+export async function getTab(env: Env, id: string) {
+  return env.DB.prepare('SELECT * FROM tabs WHERE id = ?').bind(id).first<TabRow>();
+}
+
+export async function tabByCode(env: Env, code: string) {
+  return env.DB.prepare('SELECT * FROM tabs WHERE code = ?').bind(code).first<TabRow>();
+}
+
+export async function tabByKey(env: Env, key: string) {
+  return env.DB.prepare('SELECT t.* FROM tab_keys k JOIN tabs t ON t.id = k.tab_id WHERE k.key_hash = ?')
+    .bind(await sha256Hex(key)).first<TabRow>();
+}
+
+// Adds a device key to the tab and returns it (the only time the raw key exists server-side).
+export async function issueKey(env: Env, tabId: string): Promise<string> {
+  const key = b64url(crypto.getRandomValues(new Uint8Array(32)));
+  await env.DB.prepare('INSERT INTO tab_keys (key_hash, tab_id, created_at) VALUES (?, ?, ?)')
+    .bind(await sha256Hex(key), tabId, now()).run();
+  return key;
+}
+
+export async function createTab(env: Env, name: string, pin: string | null): Promise<{ tab: TabRow; key: string }> {
+  const id = newId(8);
+  const at = now();
+  const p = pin ? await newPin(pin) : { pin_hash: null, pin_salt: null };
+  for (let attempt = 0; ; attempt++) {
+    const code = randomCode();
+    try {
+      await env.DB.prepare(
+        `INSERT INTO tabs (id, name, code, pin_hash, pin_salt, banned, created_at, last_seen_at)
+         VALUES (?, ?, ?, ?, ?, 0, ?, ?)`,
+      ).bind(id, name, code, p.pin_hash, p.pin_salt, at, at).run();
+      break;
+    } catch (err) {
+      // Code collision: try another. 31^4 = 923k codes, so this is rare.
+      if (attempt >= 20 || !/UNIQUE/i.test(String(err))) throw err;
+    }
+  }
+  return { tab: (await getTab(env, id))!, key: await issueKey(env, id) };
+}
+
+export async function touchTab(env: Env, tabId: string) {
+  const at = new Date();
+  await env.DB.prepare('UPDATE tabs SET last_seen_at = ? WHERE id = ? AND last_seen_at < ?')
+    .bind(at.toISOString(), tabId, new Date(at.getTime() - LAST_SEEN_EVERY_MS).toISOString()).run();
+}
+
+// Forgets this device: its tab key, the push subscription it names (when bound to this tab), and every
+// subscription of this tab registered by the same login, so the tab's drink updates stop arriving here.
+export async function forgetKey(env: Env, key: string, tabId: string, sessionHash: string, endpoint: string | null) {
+  await env.DB.batch([
+    env.DB.prepare('DELETE FROM tab_keys WHERE key_hash = ?').bind(await sha256Hex(key)),
+    env.DB.prepare('DELETE FROM push_subscriptions WHERE tab_id = ? AND (session_hash = ? OR endpoint = ?)')
+      .bind(tabId, sessionHash, endpoint ?? ''),
+  ]);
+}
+
+export async function updateTab(env: Env, id: string, patch: { name?: string; pin?: string | null; banned?: boolean }) {
+  const sets: string[] = [];
+  const args: unknown[] = [];
+  if (patch.name !== undefined) { sets.push('name = ?'); args.push(patch.name); }
+  if (patch.banned !== undefined) { sets.push('banned = ?'); args.push(patch.banned ? 1 : 0); }
+  if (patch.pin !== undefined) {
+    const p = patch.pin ? await newPin(patch.pin) : { pin_hash: null, pin_salt: null };
+    sets.push('pin_hash = ?', 'pin_salt = ?');
+    args.push(p.pin_hash, p.pin_salt);
+  }
+  if (sets.length) await env.DB.prepare(`UPDATE tabs SET ${sets.join(', ')} WHERE id = ?`).bind(...args, id).run();
+  return getTab(env, id);
+}
+
+export type RecoverResult =
+  | { ok: true; tab: TabRow }
+  | { ok: false; reason: 'locked' | 'bad_pin' };
+
+// PIN recovery with a lockout of PIN_LOCK_FAILURES failures per code per hour. The attempt is recorded
+// before the PIN is checked (and removed on success), so parallel guesses cannot get past the limit.
+export async function recoverTab(env: Env, code: string, pin: string): Promise<RecoverResult> {
+  const t = Date.now();
+  const since = t - PIN_LOCK_WINDOW_MS;
+  const [, counted] = await env.DB.batch([
+    env.DB.prepare('INSERT INTO pin_failures (code, at) VALUES (?, ?)').bind(code, t),
+    env.DB.prepare('SELECT COUNT(*) AS n, MAX(id) AS last FROM pin_failures WHERE code = ? AND at > ?').bind(code, since),
+  ]);
+  const row = (counted?.results as { n: number; last: number }[] | undefined)?.[0];
+  const attemptId = row?.last ?? null;
+  if ((row?.n ?? 0) > PIN_LOCK_FAILURES) {
+    await env.DB.prepare('DELETE FROM pin_failures WHERE id = ?').bind(attemptId).run();
+    return { ok: false, reason: 'locked' };
+  }
+  const tab = isTabCode(code) ? await tabByCode(env, code) : null;
+  if (!(await pinMatches(tab, pin))) return { ok: false, reason: 'bad_pin' };
+  await env.DB.prepare('DELETE FROM pin_failures WHERE code = ?').bind(code).run();
+  return { ok: true, tab: tab! };
+}
+
+// Moves rounds, items, device keys and push subscriptions to `into`, then deletes the source tab.
+export async function mergeTabs(env: Env, fromId: string, intoId: string) {
+  await env.DB.batch([
+    env.DB.prepare('UPDATE rounds SET tab_id = ?, idempotency_key = NULL WHERE tab_id = ?').bind(intoId, fromId),
+    env.DB.prepare('UPDATE items SET tab_id = ? WHERE tab_id = ?').bind(intoId, fromId),
+    env.DB.prepare('UPDATE tab_keys SET tab_id = ? WHERE tab_id = ?').bind(intoId, fromId),
+    env.DB.prepare('UPDATE push_subscriptions SET tab_id = ? WHERE tab_id = ?').bind(intoId, fromId),
+    env.DB.prepare('DELETE FROM tabs WHERE id = ?').bind(fromId),
+  ]);
+}
+
+// Deletes the tab and everything that belongs to it.
+export async function deleteTab(env: Env, id: string) {
+  const items = 'SELECT id FROM items WHERE tab_id = ?';
+  await env.DB.batch([
+    env.DB.prepare(`DELETE FROM item_messages WHERE item_id IN (${items})`).bind(id),
+    env.DB.prepare(`DELETE FROM item_events WHERE item_id IN (${items})`).bind(id),
+    env.DB.prepare('DELETE FROM items WHERE tab_id = ?').bind(id),
+    env.DB.prepare('DELETE FROM rounds WHERE tab_id = ?').bind(id),
+    env.DB.prepare('DELETE FROM tab_keys WHERE tab_id = ?').bind(id),
+    env.DB.prepare('DELETE FROM push_subscriptions WHERE tab_id = ?').bind(id),
+    env.DB.prepare('DELETE FROM pin_failures WHERE code = (SELECT code FROM tabs WHERE id = ?)').bind(id),
+    env.DB.prepare('DELETE FROM tabs WHERE id = ?').bind(id),
+  ]);
+}
+
+export async function listTabs(env: Env, q: string): Promise<Tab[]> {
+  const like = `%${q.replace(/[\\%_]/g, m => `\\${m}`)}%`;
+  const rows = (await env.DB.prepare(
+    `SELECT * FROM tabs WHERE (? = '' OR name LIKE ? ESCAPE '\\' OR code LIKE ? ESCAPE '\\')
+     ORDER BY last_seen_at DESC LIMIT 200`,
+  ).bind(q, like, like).all<TabRow>()).results;
+  const counts = await drinksTonight(env, rows.map(r => r.id));
+  return rows.map(r => publicTab(r, counts.get(r.id) ?? 0));
+}

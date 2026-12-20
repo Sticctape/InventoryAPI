@@ -8,11 +8,15 @@ export interface Env {
   ORDER_LIMITER?: RateLimit;
   ORDER_IP_LIMITER?: RateLimit;
   PHOTO_LIMITER?: RateLimit;      // photo requests that miss the edge and R2 and go to Bar Assistant, per IP
+  TAB_LIMITER?: RateLimit;        // POST /tabs per IP
+  PIN_LIMITER?: RateLimit;        // POST /tabs/recover per IP
 
   // Bar Assistant (v6). The bar stays private; the Worker reads it with a read-only token.
   BA_URL: string;                 // e.g. https://bar-api.streeter.cc
   BA_BAR: string;                 // numeric bar id
   BA_TOKEN: string;               // personal access token: cocktails.read, ingredients.read, bars.read, menu.read
+  BA_WRITE_TOKEN?: string;        // optional PAT for "save to Bar Assistant": cocktails.write + cocktails.read
+  BA_DRAFT_BAR?: string;          // bar that saved custom drinks go to (default "2", Bar Back)
   BA_ACCESS_CLIENT_ID?: string;   // optional Cloudflare Access service token, if the API host is ever put behind Access
   BA_ACCESS_CLIENT_SECRET?: string;
 

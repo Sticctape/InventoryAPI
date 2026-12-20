@@ -8,8 +8,18 @@ class Stmt {
   constructor(private db: DatabaseSync, private sql: string, private args: unknown[] = []) {}
   bind(...args: unknown[]) { return new Stmt(this.db, this.sql, args); }
   async first<T>() { return (this.db.prepare(this.sql).get(...(this.args as never[])) ?? null) as T | null; }
-  async all<T>() { return { results: this.db.prepare(this.sql).all(...(this.args as never[])) as T[] }; }
-  async run() { this.db.prepare(this.sql).run(...(this.args as never[])); return { success: true }; }
+  async all<T>() { return { results: this.db.prepare(this.sql).all(...(this.args as never[])) as T[], success: true, meta: { changes: 0 } }; }
+  // Like D1: run() reports changes; a statement with RETURNING also gives its rows.
+  async run<T>() { return this.runSync<T>(); }
+  runSync<T>() {
+    const st = this.db.prepare(this.sql);
+    if (/\bRETURNING\b/i.test(this.sql) || /^\s*SELECT\b/i.test(this.sql)) {
+      const results = st.all(...(this.args as never[])) as T[];
+      return { success: true, results, meta: { changes: results.length } };
+    }
+    const r = st.run(...(this.args as never[]));
+    return { success: true, results: [] as T[], meta: { changes: Number(r.changes) } };
+  }
 }
 
 export function makeD1() {
@@ -18,7 +28,19 @@ export function makeD1() {
   for (const f of readdirSync(dir).sort()) db.exec(readFileSync(join(dir, f), 'utf8'));
   return {
     prepare: (sql: string) => new Stmt(db, sql),
-    batch: async (stmts: Stmt[]) => { for (const s of stmts) await s.run(); return []; },
+    // Like D1: a batch is one transaction; any failure rolls the whole batch back.
+    batch: async (stmts: Stmt[]) => {
+      db.exec('BEGIN');
+      try {
+        const out = [];
+        for (const s of stmts) out.push(s.runSync());
+        db.exec('COMMIT');
+        return out;
+      } catch (err) {
+        db.exec('ROLLBACK');
+        throw err;
+      }
+    },
     raw: db,
   };
 }
