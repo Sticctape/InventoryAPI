@@ -6,6 +6,9 @@
 //   FRIEND_PASSWORD=... node scripts/smoke.mjs               # + friend sees specs
 //   STAFF_PASSWORD=... CUSTOMER_PASSWORD=... node scripts/smoke.mjs --order
 //                                                            # + places one test order and cancels it (bar must be open)
+//   CUSTOMER_PASSWORD=... [OWNER_PASSWORD=...] node scripts/smoke.mjs --pos
+//                                                            # + POS v2: opens a tab, sends one round, cancels it,
+//                                                            #   and (with OWNER_PASSWORD) deletes the test tab again
 //
 // Env: API_BASE (default https://streeter.cc/api/v2), ORIGIN (default https://streeter.cc; must be in ALLOWED_ORIGINS).
 // Needs Node.js 22+ (global fetch and WebSocket). Prints each check as it runs and exits 1 if any fail.
@@ -13,14 +16,16 @@
 const BASE = (process.env.API_BASE || 'https://streeter.cc/api/v2').replace(/\/+$/, '');
 const ORIGIN = process.env.ORIGIN || 'https://streeter.cc';
 const PLACE_ORDER = process.argv.includes('--order');
+const POS_ROUND = process.argv.includes('--pos');
 let failures = 0;
 
 function pass(name, detail = '') { console.log(`  PASS  ${name}${detail ? ` - ${detail}` : ''}`); }
 function fail(name, detail = '') { failures++; console.log(`  FAIL  ${name}${detail ? ` - ${detail}` : ''}`); }
 
-async function call(path, { method = 'GET', token, body } = {}) {
-  const headers = { Origin: ORIGIN };
+async function call(path, { method = 'GET', token, body, tabKey, headers: extra = {} } = {}) {
+  const headers = { Origin: ORIGIN, ...extra };
   if (token) headers.Authorization = `Bearer ${token}`;
+  if (tabKey) headers['X-Tab-Key'] = tabKey;
   if (body) headers['Content-Type'] = 'application/json';
   const res = await fetch(`${BASE}${path}`, { method, headers, body: body ? JSON.stringify(body) : undefined });
   const json = await res.json().catch(() => null);
@@ -83,6 +88,30 @@ await check('GET /menu', async () => {
   expect(!leaksSpecs(r.json), 'public menu leaks specs');
   return `${JSON.stringify(r.json).length} bytes`;
 });
+await check('POS v2: GET /bar has bar-night state', async () => {
+  const r = await call('/bar');
+  for (const k of ['open', 'night_id', 'opened_at', 'paused', 'pause_message', 'eighty_six']) expect(k in (r.json ?? {}), `missing ${k}`);
+  expect(Array.isArray(r.json.eighty_six), 'eighty_six is not an array');
+  return `paused=${r.json.paused}, 86=${r.json.eighty_six.length}`;
+});
+await check('POS v2: menu cocktails carry eighty_six', async () => {
+  const r = await call('/menu');
+  const items = (r.json?.categories ?? []).flatMap(c => c.items).filter(i => i.type === 'cocktail');
+  if (!items.length) return 'menu is empty (skipped)';
+  expect(items.every(i => typeof i.eighty_six === 'boolean'), 'a cocktail item has no eighty_six flag');
+  return `${items.length} cocktails`;
+});
+await check('POS v2: CORS allows X-Tab-Key, Idempotency-Key and PATCH', async () => {
+  const res = await fetch(`${BASE}/tabs/me`, { method: 'OPTIONS', headers: {
+    Origin: ORIGIN, 'Access-Control-Request-Method': 'PATCH', 'Access-Control-Request-Headers': 'x-tab-key,idempotency-key',
+  } });
+  const allow = (res.headers.get('access-control-allow-headers') ?? '').toLowerCase();
+  const methods = res.headers.get('access-control-allow-methods') ?? '';
+  expect(allow.includes('x-tab-key') && allow.includes('idempotency-key'), `allow-headers: ${allow}`);
+  expect(methods.includes('PATCH'), `allow-methods: ${methods}`);
+  return 'preflight ok';
+});
+
 let firstSlug = null;
 await check('GET /cocktails', async () => {
   const r = await call('/cocktails');
@@ -153,6 +182,11 @@ if (process.env.STAFF_PASSWORD) {
       expect(r.status === 200, `status ${r.status}`);
       return `${r.json?.orders?.length ?? 0} open orders`;
     });
+    await check('GET /queue?v=2 (POS v2 shape)', async () => {
+      const r = await call('/queue?v=2', { token: staffToken });
+      expect(r.status === 200 && r.json?.bar && Array.isArray(r.json.open) && Array.isArray(r.json.done), `status ${r.status}`);
+      return `${r.json.open.length} open rounds, ${r.json.done.length} done`;
+    });
     await check('Live queue WebSocket', () => socketCheck(staffToken));
   }
 }
@@ -173,6 +207,46 @@ if (PLACE_ORDER) {
     const d = await call(`/orders/${encodeURIComponent(id)}`, { method: 'DELETE', token });
     expect(d.status === 200, `cancel returned ${d.status}`);
     return `order ${id} placed and cancelled`;
+  });
+}
+
+if (process.env.CUSTOMER_PASSWORD) {
+  console.log('\nGuest (POS v2)');
+  await check('GET /tabs/me without a tab key is 401 tab_required', async () => {
+    const { token } = await login('customer', process.env.CUSTOMER_PASSWORD);
+    const r = await call('/tabs/me', { token });
+    expect(r.status === 401 && r.json?.code === 'tab_required', `status ${r.status} ${JSON.stringify(r.json)}`);
+    return '401';
+  });
+}
+
+if (POS_ROUND) {
+  console.log('\nPOS v2 round trip (--pos)');
+  await check('Tab, round, cancel', async () => {
+    expect(process.env.CUSTOMER_PASSWORD, 'set CUSTOMER_PASSWORD');
+    const bar = await call('/bar');
+    expect(bar.json?.open && !bar.json?.paused, 'the bar is closed or paused: open it on /queue/ first');
+    const { token } = await login('customer', process.env.CUSTOMER_PASSWORD);
+    const t = await call('/tabs', { method: 'POST', token, body: { name: 'Smoke test' } });
+    expect(t.status === 201 && t.json?.tab_key, `tab returned ${t.status} ${JSON.stringify(t.json)}`);
+    const custom = { base: null, vibes: [], strength: null, avoid: '', description: 'ignore - automated check', bartenders_choice: false, no_alcohol: true };
+    const key = `smoke-${Date.now()}`;
+    const send = () => call('/rounds', { method: 'POST', token, tabKey: t.json.tab_key, headers: { 'Idempotency-Key': key }, body: { items: [{ type: 'custom', custom }] } });
+    const r = await send();
+    expect(r.status === 201, `round returned ${r.status} ${JSON.stringify(r.json)}`);
+    const again = await send();
+    expect(again.status === 200 && again.json?.round?.id === r.json.round.id, `retry returned ${again.status}`);
+    const item = r.json.round.items[0];
+    const d = await call(`/items/${item.id}`, { method: 'DELETE', token, tabKey: t.json.tab_key });
+    expect(d.status === 200 && d.json?.item?.status === 'cancelled', `cancel returned ${d.status}`);
+    let cleanup = 'tab left in place (set OWNER_PASSWORD to delete it)';
+    if (process.env.OWNER_PASSWORD) {
+      const { token: ownerToken } = await login('owner', process.env.OWNER_PASSWORD);
+      const del = await call(`/tabs/${t.json.tab.id}`, { method: 'DELETE', token: ownerToken });
+      expect(del.status === 200, `delete tab returned ${del.status}`);
+      cleanup = 'test tab deleted';
+    }
+    return `round ${r.json.round.id} sent, deduped, cancelled; ${cleanup}`;
   });
 }
 

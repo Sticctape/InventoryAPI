@@ -286,6 +286,15 @@ describe('rounds', () => {
     expect(hubEvents().filter(e => e.type === 'round.created')).toHaveLength(1);
   });
 
+  it('two parallel submits with the same key make one round', async () => {
+    await openBar();
+    const { key } = await newTab(guest);
+    const [a, b] = await Promise.all([order(guest, key, [menuItem()], 'parallel-key'), order(guest, key, [menuItem()], 'parallel-key')]);
+    expect([a.status, b.status].sort()).toEqual([200, 201]);
+    expect(a.body.round.id).toBe(b.body.round.id);
+    expect((raw().prepare('SELECT COUNT(*) AS n FROM items').get() as any).n).toBe(1);
+  });
+
   it('a plain round gets a normal-priority ntfy', async () => {
     await openBar();
     const { key } = await newTab(guest, 'Al');
