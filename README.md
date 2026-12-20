@@ -271,6 +271,33 @@ Payload the service worker receives (`event.data.json()`):
 Encryption (RFC 8291, aes128gcm) and VAPID (RFC 8292, ES256) are implemented with Web Crypto in `src/webpush.ts`
 and tested against the RFC 8291 test vector. On iPhone, Web Push only works after the site is added to the Home Screen.
 
+## Cocktail creator
+
+Guests and up describe a drink ("elevated, uses yuzu, New Year's Eve") and the homelab creator service
+(repo Sticctape/Cocktail-Creator, `CREATOR_URL`, behind a Cloudflare Access service token) designs one riff on
+a book recipe and cites the parent. This Worker is its only client.
+
+| Route | Who | What |
+|---|---|---|
+| `POST /creator/creations` `{brief, mode: shelf\|dream, provider?}` | guest with a tab, friend+ | 202 `{id, status, queue_position, mode, note}`. Shelf mode sends Bar Assistant's in-stock ingredients (cached 10 min); if that list is empty it falls back to dream mode and says so in `note`. Only the owner may set `provider`. |
+| `GET /creator/creations` | same | your own creations (by tab, else by login) |
+| `GET /creator/creations/:id` | requester or owner | poll: `status` queued/working/done/failed, `progress` steps, `drink` when done. Owner gets the full record (cost, model, warnings). |
+| `GET /creator/gallery` | anyone | owner-approved creations. Public: name, description, ingredient names, glass, parent + citation. Friends+: full spec. Never the guest's brief or name. |
+| `GET /creator/review?status=pending` | owner | approval board |
+| `POST /creator/creations/:id/review` `{action: approve\|reject\|pending, note?, edits?}` | owner | edits may override name, description, why_it_works, method, glass, garnish, ingredients |
+| `GET /creator/spend` | owner | paid-model spend vs caps |
+
+Daily limits per requester (guest 3, friend 10, staff 20, owner unlimited) and the queue cap live in the
+creator service; `CREATOR_LIMITER` adds 4 starts per minute per IP here. All routes return 503 when the creator
+isn't configured.
+
+Setup:
+```
+npx wrangler secret put CREATOR_TOKEN                  # X-Creator-Token from the creator's .env
+npx wrangler secret put CREATOR_ACCESS_CLIENT_ID       # Access service token "streeter-api-creator"
+npx wrangler secret put CREATOR_ACCESS_CLIENT_SECRET
+```
+
 ## Setup (first time)
 
 1. Install Node.js 22, then `npm install`.
