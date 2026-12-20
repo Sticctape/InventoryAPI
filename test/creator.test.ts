@@ -132,7 +132,9 @@ describe('creator', () => {
     const other = await json('POST', '/tabs', { name: 'Josh' }, { token: guest });
     expect((await json('GET', `/creator/creations/${CID}`, undefined, { token: guest, tab: other.body.tab_key })).status).toBe(404);
     const full = await json('GET', `/creator/creations/${CID}`, undefined, { token: owner });
-    expect(full.body.result.cost_usd).toBe(0);
+    expect(full.body.full.result.cost_usd).toBe(0);
+    expect(full.body.progress).toEqual(['Done']);
+    expect(full.body.drink.name).toBe('Midnight Lime Spritz');
     expect(creatorCalls.at(-1)!.url).toContain('full=true');
   });
 

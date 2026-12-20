@@ -202,7 +202,8 @@ export function registerCreatorRoutes(app: Hono<AppEnv>) {
     }
     try {
       const item = await creatorFetch(c.env, `/v1/creations/${id}${isOwner ? '?full=true' : ''}`);
-      return c.json(isOwner ? item : mineView(item));
+      // Same shape for everyone (the /create page polls this); the owner also gets the full record.
+      return c.json(isOwner ? { ...mineView(item), full: item } : mineView(item));
     } catch (err) {
       return guard(c, err);
     }
