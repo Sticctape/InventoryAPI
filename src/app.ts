@@ -15,6 +15,7 @@ import {
 import { barState, closeNight, countOpenItemsTonight, currentNight, eightySix, touchNight } from './pos';
 import { barEvent, pushBarClosed } from './pos-notify';
 import { TAB_PUSH_TTL_S, MAX_PUSH_PER_TAB, fail, queueV2, registerPosRoutes, tabFromHeader } from './pos-routes';
+import { registerCreatorRoutes } from './creator';
 import { withSecurityHeaders } from './security';
 import { cleanOptional, cleanText } from './text';
 import { canSeeSpecs, fromBa, viewFor } from './views';
@@ -472,5 +473,6 @@ app.delete('/push/subscribe', async c => {
 });
 
 registerPosRoutes(app);
+registerCreatorRoutes(app);
 
 app.notFound(c => c.json({ error: 'Not found' }, 404));

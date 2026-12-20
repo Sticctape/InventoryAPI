@@ -41,6 +41,13 @@ export interface Env {
   NTFY_URL?: string;              // full topic URL, e.g. https://ntfy.example.com/streeters
   NTFY_TOKEN?: string;            // optional access token, sent as Bearer
 
+  // Cocktail creator (homelab service behind a Cloudflare Access service token). Routes return 503 when unset.
+  CREATOR_URL?: string;                  // e.g. https://creator-api.streeter.cc
+  CREATOR_TOKEN?: string;                // shared secret, sent as X-Creator-Token
+  CREATOR_ACCESS_CLIENT_ID?: string;     // Cloudflare Access service token for the creator hostname
+  CREATOR_ACCESS_CLIENT_SECRET?: string;
+  CREATOR_LIMITER?: RateLimit;           // POST /creator/creations per IP
+
   // Web Push to guests (push endpoints return 503 when these are unset).
   VAPID_PUBLIC_KEY?: string;      // base64url, 65-byte uncompressed P-256 point
   VAPID_PRIVATE_KEY?: string;     // base64url, 32-byte private scalar
