@@ -11,7 +11,8 @@ export const PIN_ITERATIONS = 20_000;
 export const LEGACY_PIN_ITERATIONS = 100_000;
 export const PIN_LOCK_FAILURES = 5;
 export const PIN_LOCK_WINDOW_MS = 3600_000;
-export const PIN_IP_FAILURES = 30;               // failed recoveries per client IP, across all tab codes
+export const PIN_IP_FAILURES = 100;              // failed recoveries per client IP (IPv6: per /64), across all tab codes.
+                                                 // A whole party shares one home IPv4, so keep this generous.
 export const PIN_IP_WINDOW_MS = 24 * 3600_000;
 export const LAST_SEEN_EVERY_MS = 5 * 60_000;
 
@@ -217,8 +218,19 @@ export type RecoverResult =
 // failures per client IP per day across all codes (so one client cannot walk through many tabs). The
 // attempt is recorded before the PIN is checked (and removed on success), so parallel guesses cannot
 // get past either limit. A success clears the code's failures but only this attempt of the IP's.
-export async function recoverTab(env: Env, code: string, pin: string, ip: string): Promise<RecoverResult> {
+// IPv6 clients can rotate addresses within their /64, so the per-IP cap counts the /64 prefix.
+export function ipBucket(ip: string): string {
+  if (!ip.includes(':')) return ip;
+  const [head, tail = ''] = ip.toLowerCase().split('::');
+  const h = head ? head.split(':') : [];
+  const t = tail ? tail.split(':') : [];
+  const full = ip.includes('::') ? [...h, ...Array(Math.max(0, 8 - h.length - t.length)).fill('0'), ...t] : h;
+  return `${full.slice(0, 4).map(g => g.replace(/^0+(?=.)/, '')).join(':')}::/64`;
+}
+
+export async function recoverTab(env: Env, code: string, pin: string, rawIp: string): Promise<RecoverResult> {
   const t = Date.now();
+  const ip = ipBucket(rawIp);
   const [, , byCode, byIp] = await env.DB.batch([
     env.DB.prepare('INSERT INTO pin_failures (code, at) VALUES (?, ?)').bind(code, t),
     env.DB.prepare('INSERT INTO pin_ip_failures (ip, at) VALUES (?, ?)').bind(ip, t),

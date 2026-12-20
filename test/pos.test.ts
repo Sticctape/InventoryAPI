@@ -212,7 +212,7 @@ describe('tabs', () => {
     expect((await json('POST', '/tabs/recover', { code: tab.code, pin: '2468' }, { token: guest })).status).toBe(200);
   });
 
-  it('caps failed PIN recoveries at 30 per IP per day across all tabs', async () => {
+  it('caps failed PIN recoveries per IP per day across all tabs', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     const { tab } = await newTab(guest, 'Mike', '2468');
     const other = await newTab(guest, 'Sue', '1357');
@@ -220,13 +220,13 @@ describe('tabs', () => {
     const recover = (code: string, pin: string, addr = '203.0.113.7') =>
       json('POST', '/tabs/recover', { code, pin }, { token, headers: { 'CF-Connecting-IP': addr } });
     const codes = new Set<string>();
-    while (codes.size < 30) {
+    while (codes.size < PIN_IP_FAILURES) {
       const c = Array.from({ length: 4 }, () => TAB_CODE_ALPHABET[Math.floor(Math.random() * TAB_CODE_ALPHABET.length)]).join('');
       if (c !== tab.code && c !== other.tab.code) codes.add(c);
     }
     // A success in between does not reset the IP's count.
     expect((await recover(other.tab.code, '1357')).status).toBe(200);
-    for (const c of codes) expect((await recover(c, '0000')).body.code).toBe('bad_pin'); // 30 codes, 1 try each
+    for (const c of codes) expect((await recover(c, '0000')).body.code).toBe('bad_pin'); // one try per code
     const capped = await recover(tab.code, '2468');
     expect(capped.status).toBe(429);
     expect(capped.body.code).toBe('locked');
@@ -1244,5 +1244,15 @@ describe('helpers', () => {
   it('summarises custom specs for ntfy', () => {
     expect(customSummary({ base: 'none', vibes: [], strength: 'normal', avoid: '', description: 'x', bartenders_choice: true, no_alcohol: true }))
       .toBe("Custom (no alcohol, bartender's choice)");
+  });
+});
+
+import { ipBucket, PIN_IP_FAILURES } from '../src/tabs';
+describe('ipBucket', () => {
+  it('keeps IPv4 as is and groups IPv6 by /64', () => {
+    expect(ipBucket('203.0.113.7')).toBe('203.0.113.7');
+    expect(ipBucket('2001:db8:abcd:12:1:2:3:4')).toBe('2001:db8:abcd:12::/64');
+    expect(ipBucket('2001:db8:abcd:0012::99')).toBe('2001:db8:abcd:12::/64');
+    expect(ipBucket('2001:db8::1')).toBe('2001:db8:0:0::/64');
   });
 });
