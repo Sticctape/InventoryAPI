@@ -48,7 +48,9 @@ export function draftCocktail(item: ItemRow, messages: ItemMessage[], tabName: s
     ...messages.map(m => `${m.from === 'bar' ? 'Bar' : 'Guest'}: ${m.body}`),
   ].filter(Boolean);
   return {
-    name: item.made_name || `Custom for ${tabName} ${date}`,
+    // Without a made name, the item id keeps the name unique: findDraftByName matches on it when an
+    // expired claim is taken over, so two customs of one tab on one date never adopt each other's draft.
+    name: item.made_name || `Custom for ${tabName} ${date} #${item.id}`,
     instructions: 'Draft from a custom request at the bar. Add the real spec and ingredients here.',
     description: lines.join('\n'),
     ingredients: [],

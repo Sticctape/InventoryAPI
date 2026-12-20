@@ -1110,6 +1110,28 @@ describe('review fixes', () => {
       expect(r.body.item.ba_cocktail_id).toBe(777);
     });
 
+    it('names unnamed customs per item, so taking over a stale claim never adopts a sibling\'s draft', async () => {
+      await openBar();
+      const { key } = await newTab(guest);
+      const a = (await order(guest, key, [customItem()])).body.round.items[0];
+      await json('POST', `/items/${a.id}/status`, { status: 'cancelled', version: 1 }, { token: staff }); // one custom at a time
+      const b = (await order(guest, key, [customItem()])).body.round.items[0];
+      env.BA_WRITE_TOKEN = 'ba-write';
+      const at = new Date().toISOString();
+      setItem(a.id, { status: 'completed', completed_at: at });
+      setItem(b.id, { status: 'completed', completed_at: at });
+      expect((await save(a.id)).status).toBe(200);
+      const nameA = baDrafts.at(-1)!.name;
+      expect(nameA).toBe(`Custom for Mike ${at.slice(0, 10)} #${a.id}`);
+      baDrafts.at(-1)!.id = 501; // A's cocktail in BA
+      // B's earlier attempt crashed and left a claim that has expired.
+      setItem(b.id, { ba_cocktail_slug: `pending:${Date.now() - 3 * 60_000}` });
+      const r = await save(b.id);
+      expect(r.status).toBe(200);
+      expect(r.body.item.ba_cocktail_id).toBe(777); // its own new draft, not A's 501
+      expect(baDrafts.at(-1)!.name).toBe(`Custom for Mike ${at.slice(0, 10)} #${b.id}`);
+    });
+
     it('keeps the claim when BA is unreachable, then searches again once it expires', async () => {
       vi.useFakeTimers({ toFake: ['Date'] });
       const item = await ready();
