@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { app } from '../src/app';
 import { b64url } from '../src/auth';
 import { runPosCron, runScheduled, POS_CRON } from '../src/cron';
-import { STAFF_TRANSITIONS, type ItemStatus } from '../src/pos';
+import { STAFF_TRANSITIONS, type ItemStatus, applyStatus, reopens, staffTransitionError } from '../src/pos';
 import { BAR_CLOSED_PUSH, customSummary, itemPushPayload } from '../src/pos-notify';
 import { fakePrice } from '../src/receipt';
 import { csvCell } from '../src/stats';
@@ -925,6 +925,48 @@ describe('review fixes', () => {
     const r = await status(item.id, 'ready', 3);
     expect(r.status).toBe(409);
     expect(r.body).toMatchObject({ code: 'bad_transition', detail: 'night_closed' });
+  });
+
+  it('an undo that races the bar close writes nothing (atomic night check)', async () => {
+    await openBar();
+    const { key } = await newTab(guest);
+    const [a, b] = (await order(guest, key, [menuItem(), menuItem()])).body.round.items;
+    await status(a.id, 'ready', 1);
+    await status(a.id, 'completed', 2);
+    await status(b.id, 'declined', 1);
+    const completed = itemRow(a.id);
+    const declined = itemRow(b.id);
+    // The checks passed (night open), then the bar closes before the write lands.
+    expect(await staffTransitionError(env, completed, 'ready')).toBeNull();
+    expect(await staffTransitionError(env, declined, 'received')).toBeNull();
+    await call('POST', '/bar/close', { open_items: 'cancel' }, { token: staff });
+    expect(await applyStatus(env, completed, 'ready', 'staff', null)).toBeNull();
+    expect(await applyStatus(env, declined, 'received', 'staff', null)).toBeNull();
+    expect(itemRow(a.id)).toMatchObject({ status: 'completed', version: 3 });
+    expect(itemRow(b.id)).toMatchObject({ status: 'declined', version: 2 });
+    const events = (id: string) => (raw().prepare('SELECT COUNT(*) AS n FROM item_events WHERE item_id = ?').get(id) as any).n;
+    expect(events(a.id)).toBe(3);
+    expect(events(b.id)).toBe(2);
+    // Non-undo moves are not affected by the extra condition.
+    expect(reopens('ready', 'completed')).toBe(false);
+    expect(reopens('making', 'ready')).toBe(false);
+    expect(reopens('completed', 'ready')).toBe(true);
+    expect(reopens('cancelled', 'received')).toBe(true);
+  });
+
+  it('a stray open item in a closed night never blocks the tab', async () => {
+    await openBar();
+    const { key } = await newTab(guest);
+    const items = (await order(guest, key, [customItem(), ...Array(5).fill(menuItem())])).body.round.items;
+    await order(guest, key, [menuItem(), menuItem()]);
+    expect((await order(guest, key, [menuItem()])).body.code).toBe('too_many_open');
+    // Leave the items open in a night that is closed (e.g. an old bug or a manual fix).
+    raw().prepare("UPDATE bar_sessions SET closed_at = '2026-01-01T00:00:00.000Z'").run();
+    expect(itemRow(items[0].id).status).toBe('received');
+    await openBar();
+    expect((await order(guest, key, [customItem(), ...Array(5).fill(menuItem())])).status).toBe(201);
+    expect((await order(guest, key, [menuItem(), menuItem()])).status).toBe(201);
+    expect((await order(guest, key, [menuItem()])).body.code).toBe('too_many_open');
   });
 
   it('/rounds/mine open holds only rounds of the current open night', async () => {
