@@ -7,12 +7,19 @@ import { warmPhotos } from './photos';
 export const POS_CRON = '*/5 * * * *';
 export const PHOTO_CRON = '17 */6 * * *';
 
+export const AUTO_COMPLETE_EVENTS_MAX = 50;
+
 // Every 5 minutes: auto-complete forgotten Ready drinks, auto-close an idle bar night, prune.
+// Up to AUTO_COMPLETE_EVENTS_MAX auto-completed items are sent one by one; past that, one
+// queue.refresh tells every client to refetch instead of leaving the rest stale.
 export async function runPosCron(env: Env) {
   const completed = await autoCompleteReady(env);
-  for (const { id, round_id } of completed.slice(0, 50)) {
+  for (const { id, round_id } of completed.slice(0, AUTO_COMPLETE_EVENTS_MAX)) {
     const item = await getItem(env, id);
     if (item) await emit(env, 'item.updated', { item: await itemView(env, item), round_id });
+  }
+  if (completed.length > AUTO_COMPLETE_EVENTS_MAX) {
+    await emit(env, 'queue.refresh', { reason: 'auto_completed', count: completed.length });
   }
   const night = await currentNight(env);
   let closed = 0;

@@ -33,16 +33,18 @@ export async function openBarSession(env: Env) {
     .first<{ id: string; opened_at: string }>();
 }
 
+// Idempotent: returns the open night, creating one if needed. The one_open_night index (migration
+// 0004) refuses a second open night, so when two "Open bar" taps race, the loser gets the winner's night.
 export async function openBar(env: Env, by: Role) {
   const existing = await openBarSession(env);
   if (existing) return existing;
   const id = newId(8);
-  await env.DB.prepare('INSERT INTO bar_sessions (id, opened_by) VALUES (?, ?)').bind(id, by).run();
+  try {
+    await env.DB.prepare('INSERT INTO bar_sessions (id, opened_by) VALUES (?, ?)').bind(id, by).run();
+  } catch (err) {
+    if (!/UNIQUE/i.test(String(err))) throw err;
+  }
   return openBarSession(env);
-}
-
-export async function closeBar(env: Env) {
-  await env.DB.prepare("UPDATE bar_sessions SET closed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE closed_at IS NULL").run();
 }
 
 export async function getOrder(env: Env, id: string) {

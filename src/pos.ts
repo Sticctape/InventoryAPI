@@ -5,7 +5,7 @@
 // writes second changes nothing and is told so (stale / in_progress), so concurrent taps are safe.
 import type { Env, Role } from './env';
 import { newId } from './orders';
-import { type TabRow, drinksTonight } from './tabs';
+import { PIN_IP_WINDOW_MS, PIN_LOCK_WINDOW_MS, type TabRow, drinksTonight } from './tabs';
 
 export type ItemStatus = 'received' | 'making' | 'needs_reply' | 'ready' | 'completed' | 'declined' | 'cancelled';
 export type Actor = Role | 'guest' | 'system';
@@ -201,13 +201,21 @@ export async function countOpenItemsTonight(env: Env): Promise<number> {
 }
 
 // Closes every open night. Open items are cancelled ("Bar closed") or completed ("bar_closed").
-// Returns how many items changed. Items, their audit rows and the night close are one transaction.
+// Leftover legacy /orders of those nights are always cancelled ("Bar closed"): the old flow has no
+// "complete" and the deployed site would otherwise keep showing them as on the way.
+// Returns how many items changed. Items, legacy orders, their audit rows and the night close are one
+// transaction, so this is the only place a night is closed (no separate legacy close).
 export async function closeNight(env: Env, mode: 'cancel' | 'complete', by: Actor, closedReason: string | null = null) {
   const at = isoNow();
   const to: ItemStatus = mode === 'cancel' ? 'cancelled' : 'completed';
   const reason = mode === 'cancel' ? 'Bar closed' : 'bar_closed';
   const where = `night_id IN (${OPEN_NIGHTS}) AND status IN ${OPEN_SQL}`;
+  const legacyWhere = `bar_session_id IN (${OPEN_NIGHTS}) AND status IN ('Received','Making','Ready')`;
   const res = await env.DB.batch([
+    env.DB.prepare(
+      `INSERT INTO order_events (order_id, from_status, to_status, at, by_role) SELECT id, status, 'Cancelled', ?, ? FROM orders WHERE ${legacyWhere}`,
+    ).bind(at, by),
+    env.DB.prepare(`UPDATE orders SET status = 'Cancelled', status_reason = 'Bar closed', updated_at = ? WHERE ${legacyWhere}`).bind(at),
     env.DB.prepare(`SELECT id, round_id, tab_id FROM items WHERE ${where}`),
     env.DB.prepare(
       `INSERT INTO item_events (item_id, from_status, to_status, by_role, reason, at) SELECT id, status, ?, ?, ?, ? FROM items WHERE ${where}`,
@@ -218,8 +226,9 @@ export async function closeNight(env: Env, mode: 'cancel' | 'complete', by: Acto
     ).bind(to, reason, at, at, to, at),
     env.DB.prepare('UPDATE bar_sessions SET closed_at = ?, closed_reason = ? WHERE closed_at IS NULL').bind(at, closedReason),
   ]);
-  const changed = (res[0]?.results ?? []) as { id: string; round_id: string; tab_id: string }[];
-  return { affected: changed.length, mode, items: changed, roundIds: [...new Set(changed.map(r => r.round_id))] };
+  const legacyCancelled = res[1]?.meta.changes ?? 0;
+  const changed = (res[2]?.results ?? []) as { id: string; round_id: string; tab_id: string }[];
+  return { affected: changed.length, legacyCancelled, mode, items: changed, roundIds: [...new Set(changed.map(r => r.round_id))] };
 }
 
 // ---------------------------------------------------------------------------
@@ -385,9 +394,11 @@ export async function roundByKey(env: Env, tabId: string, key: string) {
   return env.DB.prepare('SELECT * FROM rounds WHERE tab_id = ? AND idempotency_key = ?').bind(tabId, key).first<RoundRow>();
 }
 
+// Open items of the tab in the open night only: a stray open item left in a closed night never blocks a tab.
 export async function openCounts(env: Env, tabId: string) {
   const r = await env.DB.prepare(
-    `SELECT COUNT(*) AS items, COALESCE(SUM(type = 'custom'), 0) AS customs FROM items WHERE tab_id = ? AND status IN ${OPEN_SQL}`,
+    `SELECT COUNT(*) AS items, COALESCE(SUM(type = 'custom'), 0) AS customs FROM items
+     WHERE tab_id = ? AND status IN ${OPEN_SQL} AND night_id IN (${OPEN_NIGHTS})`,
   ).bind(tabId).first<{ items: number; customs: number }>();
   return { items: r?.items ?? 0, customs: r?.customs ?? 0 };
 }
@@ -408,8 +419,10 @@ export async function createRound(env: Env, o: {
        SELECT ?1, ?2, ?3, 0, ?4, ?5, ?6
        WHERE EXISTS (SELECT 1 FROM bar_sessions WHERE id = ?2 AND closed_at IS NULL AND paused = 0)
          AND NOT EXISTS (SELECT 1 FROM eighty_six WHERE night_id = ?2 AND slug IN (SELECT value FROM json_each(?7)))
-         AND (SELECT COUNT(*) FROM items WHERE tab_id = ?3 AND type = 'custom' AND status IN ${OPEN_SQL}) + ?8 <= ?9
-         AND (?10 OR (SELECT COUNT(*) FROM items WHERE tab_id = ?3 AND status IN ${OPEN_SQL}) + ?11 <= ?12)`,
+         AND (SELECT COUNT(*) FROM items WHERE tab_id = ?3 AND type = 'custom' AND status IN ${OPEN_SQL}
+              AND night_id IN (${OPEN_NIGHTS})) + ?8 <= ?9
+         AND (?10 OR (SELECT COUNT(*) FROM items WHERE tab_id = ?3 AND status IN ${OPEN_SQL}
+              AND night_id IN (${OPEN_NIGHTS})) + ?11 <= ?12)`,
     ).bind(id, o.night.id, o.tab.id, o.key, o.role, at, slugs, customs, MAX_OPEN_CUSTOM_PER_TAB,
       o.exemptFromCap ? 1 : 0, o.items.length, MAX_OPEN_ITEMS_PER_TAB),
   ];
@@ -497,19 +510,28 @@ function timestampsFor(item: ItemRow, to: ItemStatus, at: string) {
   return { readyAt, completedAt };
 }
 
+// Undo moves (back to received, or completed -> ready) reopen a drink, so they only apply while its
+// night is still open. Checked again inside the write: a bar close between the check in
+// staffTransitionError and this write cannot leave an open item in a closed night.
+export function reopens(from: ItemStatus, to: ItemStatus) {
+  return to === 'received' || (from === 'completed' && to === 'ready');
+}
+
 // Moves `item` (as loaded, at its current version) to `to`. Returns the new row, or null if the item
-// changed in between (nothing was written).
+// changed in between, or the move reopens it and its night closed meanwhile (nothing was written).
 export async function applyStatus(env: Env, item: ItemRow, to: ItemStatus, by: Actor, reason: string | null) {
   const at = isoNow();
   const { readyAt, completedAt } = timestampsFor(item, to, at);
+  const cond = `id = ? AND status = ? AND version = ?${reopens(item.status, to)
+    ? ' AND EXISTS (SELECT 1 FROM bar_sessions b WHERE b.id = items.night_id AND b.closed_at IS NULL)' : ''}`;
   const res = await env.DB.batch([
     env.DB.prepare(
       `INSERT INTO item_events (item_id, from_status, to_status, by_role, reason, at)
-       SELECT id, status, ?, ?, ?, ? FROM items WHERE id = ? AND status = ? AND version = ?`,
+       SELECT id, status, ?, ?, ?, ? FROM items WHERE ${cond}`,
     ).bind(to, by, reason, at, item.id, item.status, item.version),
     env.DB.prepare(
       `UPDATE items SET status = ?, status_reason = ?, version = version + 1, updated_at = ?, status_at = ?,
-         ready_at = ?, completed_at = ? WHERE id = ? AND status = ? AND version = ?`,
+         ready_at = ?, completed_at = ? WHERE ${cond}`,
     ).bind(to, reason, at, at, readyAt, completedAt, item.id, item.status, item.version),
   ]);
   if ((res[1]?.meta.changes ?? 0) !== 1) return null;
@@ -607,6 +629,9 @@ export async function isIdle(env: Env, night: NightRow): Promise<boolean> {
 }
 
 export async function pruneOld(env: Env) {
-  await env.DB.prepare('DELETE FROM pin_failures WHERE at < ?').bind(Date.now() - 3600_000).run();
+  await env.DB.batch([
+    env.DB.prepare('DELETE FROM pin_failures WHERE at < ?').bind(Date.now() - PIN_LOCK_WINDOW_MS),
+    env.DB.prepare('DELETE FROM pin_ip_failures WHERE at < ?').bind(Date.now() - PIN_IP_WINDOW_MS),
+  ]);
   await expireIdempotencyKeys(env);
 }

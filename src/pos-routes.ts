@@ -8,7 +8,7 @@ import type { AppEnv, Env, Role, Session } from './env';
 import { defer, ip, jsonBody, limited, requireQueueRole, role } from './http';
 import { cocktail, menu, menuCocktails } from './menu';
 import {
-  type CustomSpec, type ItemRow, type ItemStatus, type NewItem, ITEM_STATUSES, MAX_ITEMS_PER_ROUND, MAX_OPEN_CUSTOM_PER_TAB,
+  type CustomSpec, type ItemRow, type ItemStatus, type NewItem, type TransitionError, ITEM_STATUSES, MAX_ITEMS_PER_ROUND, MAX_OPEN_CUSTOM_PER_TAB,
   MAX_OPEN_ITEMS_PER_TAB, MESSAGE_MAX, PAUSE_MESSAGE_MAX, REASON_MAX, IDEMPOTENCY_TTL_MS,
   applyStatus, askGuest, barState, createRound, currentNight, eightySix, expireIdempotencyKeys, getItem,
   guestReply, itemView, messagesFor, openCounts, queueRounds, roundByKey, roundView, roundsForTab,
@@ -216,8 +216,10 @@ export function registerPosRoutes(app: Hono<AppEnv>) {
     const body = await jsonBody<any>(c);
     const code = normalizeCode(body?.code);
     if (!isTabCode(code) || !isPin(body?.pin)) return fail(c, 400, 'bad_request', 'Enter your 4-character tab code and 4-digit PIN');
-    const r = await recoverTab(c.env, code, body.pin);
+    const r = await recoverTab(c.env, code, body.pin, ip(c));
     if (!r.ok && r.reason === 'locked') return fail(c, 429, 'locked', 'Too many wrong PINs for this tab. Try again in an hour or ask the bartender.');
+    // Same shape as the per-tab lockout, which the site already handles.
+    if (!r.ok && r.reason === 'ip_locked') return fail(c, 429, 'locked', 'Too many wrong PINs from this device. Try again tomorrow or ask the bartender.');
     if (!r.ok) return fail(c, 401, 'bad_pin', "Wrong code or PIN. Tabs without a PIN can't be recovered: ask the bartender.");
     if (r.tab.banned) return fail(c, 403, 'tab_banned', 'This tab is closed. Talk to the bartender.');
     const key = await issueKey(c.env, r.tab.id);
@@ -462,17 +464,24 @@ export function registerPosRoutes(app: Hono<AppEnv>) {
     if (item instanceof Response) return item;
     if (item.version !== body.version) return fail(c, 409, 'stale', 'Already updated', { item: await itemView(c.env, item) });
     if (to === 'needs_reply') return fail(c, 409, 'bad_transition', 'Use "ask" to send the guest a question', { item: await itemView(c.env, item) });
-    const problem = await staffTransitionError(c.env, item, to);
-    if (problem) {
-      const msg = problem === 'bad_transition' ? `Can't go from ${item.status} to ${to}`
+    const refuse = async (problem: TransitionError, current: ItemRow) => {
+      const msg = problem === 'bad_transition' ? `Can't go from ${current.status} to ${to}`
         : problem === 'undo_expired' ? 'Too late to undo (10 minutes)' : 'That bar night is closed';
-      return fail(c, 409, 'bad_transition', msg, { detail: problem, item: await itemView(c.env, item) });
-    }
+      return fail(c, 409, 'bad_transition', msg, { detail: problem, item: await itemView(c.env, current) });
+    };
+    const problem = await staffTransitionError(c.env, item, to);
+    if (problem) return refuse(problem, item);
     let reason: string | null = null;
     if (to === 'declined' || to === 'cancelled') reason = cleanOptional(body.reason, REASON_MAX);
     if (to === 'completed' && body.reason === 'no_show') reason = 'no_show';
     const updated = await applyStatus(c.env, item, to, r, reason);
-    if (!updated) return fail(c, 409, 'stale', 'Already updated', { item: await itemView(c.env, (await getItem(c.env, item.id))!) });
+    if (!updated) {
+      const now = (await getItem(c.env, item.id))!;
+      // Unchanged item: the undo lost a race with the bar closing.
+      const late = now.version === item.version ? await staffTransitionError(c.env, now, to) : null;
+      if (late) return refuse(late, now);
+      return fail(c, 409, 'stale', 'Already updated', { item: await itemView(c.env, now) });
+    }
     defer(c, itemEvent(c.env, updated));
     if (to === 'ready' || to === 'declined' || to === 'cancelled') defer(c, pushItemStatus(c.env, updated));
     return ok(c, { item: await itemView(c.env, updated) });

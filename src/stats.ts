@@ -8,7 +8,8 @@ const NIGHT_SUMMARY = `SELECT b.id, b.opened_at, b.closed_at,
      FROM bar_sessions b`;
 
 export async function nightsList(env: Env) {
-  return (await env.DB.prepare(`${NIGHT_SUMMARY} ORDER BY b.opened_at DESC LIMIT 200`).all<NightSummary>()).results;
+  // Nights closed as 'duplicate' (merged by migration 0004) are empty copies: leave them out.
+  return (await env.DB.prepare(`${NIGHT_SUMMARY} WHERE b.closed_reason IS NOT 'duplicate' ORDER BY b.opened_at DESC LIMIT 200`).all<NightSummary>()).results;
 }
 
 const MADE = `COALESCE(NULLIF(i.made_name, ''), CASE WHEN i.type = 'custom' THEN 'Custom request' ELSE i.cocktail_name END)`;
@@ -71,10 +72,14 @@ export function csvRow(values: unknown[]): string {
   return values.map(csvCell).join(',');
 }
 
-// Accepts YYYY-MM-DD or a full ISO time; `to` as a bare date includes that whole day.
+// Accepts YYYY-MM-DD (UTC) or a full ISO time such as the site's local midnight
+// (2026-12-20T05:00:00.000Z or 2026-12-20T00:00:00-05:00); `to` as a bare date includes that whole day.
+// An unencoded "+hh:mm" offset arrives as " hh:mm" (a '+' in a query string is a space) and is restored.
 export function parseBound(v: string | undefined, end: boolean): string | null {
   if (!v) return null;
+  v = v.trim().replace(/ (\d{2}:?\d{2})$/, '+$1');
   if (/^\d{4}-\d{2}-\d{2}$/.test(v)) return end ? `${v}T23:59:59.999Z` : `${v}T00:00:00.000Z`;
+  if (!/^\d{4}-\d{2}-\d{2}T/.test(v)) return null;
   const t = Date.parse(v);
   return Number.isFinite(t) ? new Date(t).toISOString() : null;
 }

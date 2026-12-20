@@ -3,10 +3,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { app } from '../src/app';
 import { b64url } from '../src/auth';
 import { runPosCron, runScheduled, POS_CRON } from '../src/cron';
-import { STAFF_TRANSITIONS, type ItemStatus } from '../src/pos';
+import { STAFF_TRANSITIONS, type ItemStatus, applyStatus, reopens, staffTransitionError } from '../src/pos';
 import { BAR_CLOSED_PUSH, customSummary, itemPushPayload } from '../src/pos-notify';
 import { fakePrice } from '../src/receipt';
-import { csvCell } from '../src/stats';
+import { openBar as openBarRow } from '../src/orders';
+import { csvCell, parseBound } from '../src/stats';
 import { PIN_ITERATIONS, TAB_CODE_ALPHABET, pinHash, pinIterations } from '../src/tabs';
 import { cleanText } from '../src/text';
 import { isAllowedPushEndpoint } from '../src/webpush';
@@ -134,6 +135,23 @@ describe('text sanitizing', () => {
     expect(cleanText('\u{1F378}'.repeat(5), 3)).toBe('\u{1F378}'.repeat(3));
     expect(cleanText(42, 10)).toBe('');
   });
+
+  it('strips soft hyphens, fillers, invisible operators, annotation controls and tag characters; keeps ZWJ', () => {
+    expect(cleanText('Al\u00ADex\u061C \u2061\u2062\u2063\u2064\u180E\uFFF9x\uFFFA\uFFFB', 40)).toBe('Al ex x');
+    expect(cleanText('\u3164\u115F\u1160\uFFA0\u3164', 40)).toBe('');
+    expect(cleanText('a\u{E0001}\u{E0067}\u{E007F}b', 40)).toBe('a b');
+    const family = '\u{1F468}\u200D\u{1F469}\u200D\u{1F467}';
+    expect(cleanText(family, 40)).toBe(family);
+  });
+
+  it('a name of only Hangul fillers is empty and refused where a name is required', async () => {
+    await openBar();
+    const fillers = '\u3164\u3164\u115F\uFFA0';
+    const tab = await json('POST', '/tabs', { name: fillers }, { token: guest });
+    expect(tab.status).toBe(400);
+    expect(tab.body.code).toBe('bad_request');
+    expect((await json('POST', '/orders', { name: fillers, cocktail: SLUG }, { token: guest })).status).toBe(400);
+  });
 });
 
 describe('tabs', () => {
@@ -192,6 +210,35 @@ describe('tabs', () => {
     expect(locked.body.code).toBe('locked');
     vi.setSystemTime(Date.now() + 3600_001);
     expect((await json('POST', '/tabs/recover', { code: tab.code, pin: '2468' }, { token: guest })).status).toBe(200);
+  });
+
+  it('caps failed PIN recoveries per IP per day across all tabs', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const { tab } = await newTab(guest, 'Mike', '2468');
+    const other = await newTab(guest, 'Sue', '1357');
+    let token = guest;
+    const recover = (code: string, pin: string, addr = '203.0.113.7') =>
+      json('POST', '/tabs/recover', { code, pin }, { token, headers: { 'CF-Connecting-IP': addr } });
+    const codes = new Set<string>();
+    while (codes.size < PIN_IP_FAILURES) {
+      const c = Array.from({ length: 4 }, () => TAB_CODE_ALPHABET[Math.floor(Math.random() * TAB_CODE_ALPHABET.length)]).join('');
+      if (c !== tab.code && c !== other.tab.code) codes.add(c);
+    }
+    // A success in between does not reset the IP's count.
+    expect((await recover(other.tab.code, '1357')).status).toBe(200);
+    for (const c of codes) expect((await recover(c, '0000')).body.code).toBe('bad_pin'); // one try per code
+    const capped = await recover(tab.code, '2468');
+    expect(capped.status).toBe(429);
+    expect(capped.body.code).toBe('locked');
+    expect((await recover(other.tab.code, '1357')).status).toBe(429);
+    // Another IP is not affected, and the tab itself is not locked.
+    expect((await recover(tab.code, '2468', '198.51.100.9')).status).toBe(200);
+    // Refused attempts are not counted, so the cap lifts 24 h after the failures.
+    vi.setSystemTime(Date.now() + 24 * 3600_000 + 1);
+    await runPosCron(env);
+    expect((raw().prepare('SELECT COUNT(*) AS n FROM pin_ip_failures').get() as any).n).toBe(0);
+    token = await login('cus');
+    expect((await recover(tab.code, '2468')).status).toBe(200);
   });
 
   it('per-IP limits apply to tab creation and PIN recovery', async () => {
@@ -569,6 +616,32 @@ describe('cron', () => {
     expect(hubEvents().some(e => e.type === 'item.updated' && e.item.status_reason === 'auto')).toBe(true);
   });
 
+  it('past 50 auto-completed items, sends one queue.refresh instead of dropping the rest', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    await openBar();
+    const ids: string[] = [];
+    for (let t = 0; t < 9; t++) {
+      const { key } = await newTab(staff, `T${t}`);
+      for (const it of (await order(staff, key, Array(6).fill(menuItem()))).body.round.items) ids.push(it.id);
+    }
+    const old = new Date(Date.now() - 31 * 60_000).toISOString();
+    raw().prepare("UPDATE items SET status = 'ready', ready_at = ?, status_at = ?").run(old, old);
+    hubCalls.length = 0;
+    expect((await runPosCron(env)).auto_completed).toBe(54);
+    const events = hubEvents();
+    expect(events.filter(e => e.type === 'item.updated')).toHaveLength(50);
+    const refresh = events.filter(e => e.type === 'queue.refresh');
+    expect(refresh).toHaveLength(1);
+    expect(refresh[0]).toMatchObject({ reason: 'auto_completed', count: 54 });
+
+    // At or under the limit: no refresh hint.
+    hubCalls.length = 0;
+    raw().prepare("UPDATE items SET status = 'ready', ready_at = ?, status_at = ? WHERE id IN (SELECT id FROM items LIMIT 50)").run(old, old);
+    await runPosCron(env);
+    expect(hubEvents().filter(e => e.type === 'item.updated')).toHaveLength(50);
+    expect(hubEvents().some(e => e.type === 'queue.refresh')).toBe(false);
+  });
+
   it('auto-closes a night idle for 4 hours and cancels leftovers', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     await openBar();
@@ -625,6 +698,32 @@ describe('receipt', () => {
 });
 
 describe('stats and CSV', () => {
+  it('takes from/to as dates or full ISO timestamps (local midnight from the site)', () => {
+    expect(parseBound('2026-12-20', false)).toBe('2026-12-20T00:00:00.000Z');
+    expect(parseBound('2026-12-20', true)).toBe('2026-12-20T23:59:59.999Z');
+    expect(parseBound('2026-12-20T05:00:00.000Z', false)).toBe('2026-12-20T05:00:00.000Z');
+    expect(parseBound('2026-12-21T05:00:00.000Z', true)).toBe('2026-12-21T05:00:00.000Z');
+    expect(parseBound('2026-12-20T00:00:00-05:00', false)).toBe('2026-12-20T05:00:00.000Z');
+    expect(parseBound('2026-12-20T00:00:00.000+01:00', false)).toBe('2026-12-19T23:00:00.000Z');
+    expect(parseBound('2026-12-20T00:00:00.000 01:00', false)).toBe('2026-12-19T23:00:00.000Z'); // unencoded '+'
+    expect(parseBound('nonsense', false)).toBeNull();
+    expect(parseBound('12/20/2026', false)).toBeNull();
+    expect(parseBound(undefined, true)).toBeNull();
+  });
+
+  it('exports with full ISO bounds', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-20T06:30:00.000Z'));
+    await openBar();
+    const { key } = await newTab(guest);
+    await order(guest, key, [menuItem()]);
+    const rows = async (q: string) => (await (await call('GET', `/stats/export.csv?${q}`, undefined, { token: owner })).text()).trim().split('\r\n').length - 1;
+    expect(await rows(`from=${encodeURIComponent('2026-12-20T05:00:00.000Z')}&to=${encodeURIComponent('2026-12-21T05:00:00.000Z')}`)).toBe(1);
+    expect(await rows(`from=${encodeURIComponent('2026-12-20T07:00:00.000Z')}`)).toBe(0);
+    expect(await rows('from=2026-12-20T00:00:00-05:00&to=2026-12-20T01:00:00-05:00')).toBe(0);
+    expect(await rows('from=2026-12-20T01:00:00-05:00&to=2026-12-20T02:00:00-05:00')).toBe(1);
+  });
+
   it('escapes CSV and guards against formula injection', () => {
     expect(csvCell('a,b')).toBe('"a,b"');
     expect(csvCell('say "hi"')).toBe('"say ""hi"""');
@@ -766,6 +865,45 @@ describe('review fixes', () => {
     expect(out.body.code).toBe('unavailable');
   });
 
+  it('legacy /orders sanitize name, notes and staff reason like POS v2', async () => {
+    await openBar();
+    const r = await json('POST', '/orders', { name: ' A\u202El\u00AD\u200B ', cocktail: SLUG, notes: `no\nice\u{E0041}${'x'.repeat(200)}` }, { token: guest });
+    expect(r.status).toBe(201);
+    expect(r.body.guest_name).toBe('A l');
+    expect(r.body.notes.startsWith('no ice x')).toBe(true);
+    expect(Array.from(r.body.notes as string)).toHaveLength(120);
+    const d = await json('POST', `/orders/${r.body.id}/status`, { status: 'Declined', reason: '\u3164\u3164' }, { token: staff });
+    expect(d.body).toMatchObject({ status: 'Declined', status_reason: null });
+    const d2 = await json('POST', `/orders/${r.body.id}/status`, { status: 'Declined', reason: 'Out\u2066 of rye\r\n' }, { token: staff });
+    expect(d2.body.status_reason).toBe('Out of rye');
+  });
+
+  it('closing the bar (staff or auto) cancels leftover legacy orders, once, in every mode', async () => {
+    await openBar();
+    const a = (await json('POST', '/orders', { name: 'Al', cocktail: SLUG }, { token: guest })).body;
+    const b = (await json('POST', '/orders', { name: 'Bo', cocktail: SLUG }, { token: guest })).body;
+    await json('POST', `/orders/${b.id}/status`, { status: 'Picked Up' }, { token: staff });
+    const closed = await json('POST', '/bar/close', { open_items: 'complete' }, { token: staff });
+    expect(closed.body).toEqual({ open: false, affected: 0 });
+    expect((await json('GET', `/orders/${a.id}`, undefined, { token: guest })).body).toMatchObject({ status: 'Cancelled', status_reason: 'Bar closed' });
+    expect((await json('GET', `/orders/${b.id}`, undefined, { token: guest })).body.status).toBe('Picked Up');
+    const events = raw().prepare('SELECT from_status, to_status, by_role FROM order_events WHERE order_id = ? ORDER BY rowid').all(a.id);
+    expect(events).toEqual([
+      { from_status: null, to_status: 'Received', by_role: 'customer' },
+      { from_status: 'Received', to_status: 'Cancelled', by_role: 'staff' },
+    ]);
+    expect((raw().prepare('SELECT COUNT(*) AS n FROM bar_sessions WHERE closed_at IS NULL').get() as any).n).toBe(0);
+
+    // Auto-close by the cron does the same.
+    await openBar();
+    const c = (await json('POST', '/orders', { name: 'Cy', cocktail: SLUG }, { token: guest })).body;
+    const old = new Date(Date.now() - 5 * 3600_000).toISOString();
+    raw().prepare('UPDATE bar_sessions SET opened_at = ?, last_activity_at = ? WHERE closed_at IS NULL').run(old, old);
+    raw().prepare('UPDATE orders SET created_at = ?, updated_at = ?').run(old, old);
+    expect((await runPosCron(env)).auto_closed).toBe(true);
+    expect((raw().prepare('SELECT status, status_reason FROM orders WHERE id = ?').get(c.id) as any)).toEqual({ status: 'Cancelled', status_reason: 'Bar closed' });
+  });
+
   it('a same-key replay of a custom round gets the round, never a refusal, and skips the limiter', async () => {
     await openBar();
     const { key } = await newTab(guest);
@@ -871,6 +1009,62 @@ describe('review fixes', () => {
     expect(r.body).toMatchObject({ code: 'bad_transition', detail: 'night_closed' });
   });
 
+  it('an undo that races the bar close writes nothing (atomic night check)', async () => {
+    await openBar();
+    const { key } = await newTab(guest);
+    const [a, b] = (await order(guest, key, [menuItem(), menuItem()])).body.round.items;
+    await status(a.id, 'ready', 1);
+    await status(a.id, 'completed', 2);
+    await status(b.id, 'declined', 1);
+    const completed = itemRow(a.id);
+    const declined = itemRow(b.id);
+    // The checks passed (night open), then the bar closes before the write lands.
+    expect(await staffTransitionError(env, completed, 'ready')).toBeNull();
+    expect(await staffTransitionError(env, declined, 'received')).toBeNull();
+    await call('POST', '/bar/close', { open_items: 'cancel' }, { token: staff });
+    expect(await applyStatus(env, completed, 'ready', 'staff', null)).toBeNull();
+    expect(await applyStatus(env, declined, 'received', 'staff', null)).toBeNull();
+    expect(itemRow(a.id)).toMatchObject({ status: 'completed', version: 3 });
+    expect(itemRow(b.id)).toMatchObject({ status: 'declined', version: 2 });
+    const events = (id: string) => (raw().prepare('SELECT COUNT(*) AS n FROM item_events WHERE item_id = ?').get(id) as any).n;
+    expect(events(a.id)).toBe(3);
+    expect(events(b.id)).toBe(2);
+    // Non-undo moves are not affected by the extra condition.
+    expect(reopens('ready', 'completed')).toBe(false);
+    expect(reopens('making', 'ready')).toBe(false);
+    expect(reopens('completed', 'ready')).toBe(true);
+    expect(reopens('cancelled', 'received')).toBe(true);
+  });
+
+  it('a stray open item in a closed night never blocks the tab', async () => {
+    await openBar();
+    const { key } = await newTab(guest);
+    const items = (await order(guest, key, [customItem(), ...Array(5).fill(menuItem())])).body.round.items;
+    await order(guest, key, [menuItem(), menuItem()]);
+    expect((await order(guest, key, [menuItem()])).body.code).toBe('too_many_open');
+    // Leave the items open in a night that is closed (e.g. an old bug or a manual fix).
+    raw().prepare("UPDATE bar_sessions SET closed_at = '2026-01-01T00:00:00.000Z'").run();
+    expect(itemRow(items[0].id).status).toBe('received');
+    await openBar();
+    expect((await order(guest, key, [customItem(), ...Array(5).fill(menuItem())])).status).toBe(201);
+    expect((await order(guest, key, [menuItem(), menuItem()])).status).toBe(201);
+    expect((await order(guest, key, [menuItem()])).body.code).toBe('too_many_open');
+  });
+
+  it('two parallel "Open bar" taps open one night and both get it', async () => {
+    const [a, b] = await Promise.all([openBar(), openBar()]);
+    expect([a.status, b.status]).toEqual([200, 200]);
+    const [ja, jb] = [await a.json() as any, await b.json() as any];
+    expect(ja.session.id).toBe(jb.session.id);
+    expect(raw().prepare('SELECT COUNT(*) AS n FROM bar_sessions').get()).toEqual({ n: 1 });
+    // Same race straight on openBar(): both read "no open night" before either inserts.
+    await call('POST', '/bar/close', undefined, { token: owner });
+    const [x, y] = await Promise.all([openBarRow(env, 'owner'), openBarRow(env, 'staff')]);
+    expect(x!.id).toBe(y!.id);
+    expect(raw().prepare('SELECT COUNT(*) AS n FROM bar_sessions WHERE closed_at IS NULL').get()).toEqual({ n: 1 });
+    expect(() => raw().prepare("INSERT INTO bar_sessions (id, opened_by) VALUES ('DUP', 'owner')").run()).toThrow(/UNIQUE/);
+  });
+
   it('/rounds/mine open holds only rounds of the current open night', async () => {
     await openBar();
     const { key } = await newTab(guest);
@@ -971,6 +1165,28 @@ describe('review fixes', () => {
       expect(r.body.item.ba_cocktail_id).toBe(777);
     });
 
+    it('names unnamed customs per item, so taking over a stale claim never adopts a sibling\'s draft', async () => {
+      await openBar();
+      const { key } = await newTab(guest);
+      const a = (await order(guest, key, [customItem()])).body.round.items[0];
+      await json('POST', `/items/${a.id}/status`, { status: 'cancelled', version: 1 }, { token: staff }); // one custom at a time
+      const b = (await order(guest, key, [customItem()])).body.round.items[0];
+      env.BA_WRITE_TOKEN = 'ba-write';
+      const at = new Date().toISOString();
+      setItem(a.id, { status: 'completed', completed_at: at });
+      setItem(b.id, { status: 'completed', completed_at: at });
+      expect((await save(a.id)).status).toBe(200);
+      const nameA = baDrafts.at(-1)!.name;
+      expect(nameA).toBe(`Custom for Mike ${at.slice(0, 10)} #${a.id}`);
+      baDrafts.at(-1)!.id = 501; // A's cocktail in BA
+      // B's earlier attempt crashed and left a claim that has expired.
+      setItem(b.id, { ba_cocktail_slug: `pending:${Date.now() - 3 * 60_000}` });
+      const r = await save(b.id);
+      expect(r.status).toBe(200);
+      expect(r.body.item.ba_cocktail_id).toBe(777); // its own new draft, not A's 501
+      expect(baDrafts.at(-1)!.name).toBe(`Custom for Mike ${at.slice(0, 10)} #${b.id}`);
+    });
+
     it('keeps the claim when BA is unreachable, then searches again once it expires', async () => {
       vi.useFakeTimers({ toFake: ['Date'] });
       const item = await ready();
@@ -991,9 +1207,52 @@ describe('review fixes', () => {
   });
 });
 
+describe('migration 0004', () => {
+  it('folds duplicate open nights into the newest before adding the unique index', async () => {
+    const { DatabaseSync } = await import('node:sqlite');
+    const { readFileSync } = await import('node:fs');
+    const dir = new URL('../migrations/', import.meta.url);
+    const db = new DatabaseSync(':memory:');
+    for (const f of ['0001_orders.sql', '0002_realtime.sql', '0003_pos_v2.sql']) db.exec(readFileSync(new URL(f, dir), 'utf8'));
+    db.exec(`INSERT INTO bar_sessions (id, opened_at, opened_by) VALUES
+        ('OLD', '2026-01-01T20:00:00.000Z', 'owner'), ('NEW', '2026-01-01T20:00:00.500Z', 'staff'), ('PAST', '2025-01-01T20:00:00.000Z', 'owner');
+      UPDATE bar_sessions SET closed_at = '2025-01-02T02:00:00.000Z' WHERE id = 'PAST';
+      INSERT INTO tabs (id, name, code, created_at, last_seen_at) VALUES ('T', 'Mike', 'ABCD', 'x', 'x');
+      INSERT INTO rounds (id, night_id, tab_id, created_by_role, created_at) VALUES ('R1', 'OLD', 'T', 'customer', 'x'), ('R0', 'PAST', 'T', 'customer', 'x');
+      INSERT INTO items (id, round_id, night_id, tab_id, position, type, cocktail_name, status, created_at, updated_at, status_at)
+        VALUES ('I1', 'R1', 'OLD', 'T', 0, 'menu', 'Final Ward', 'received', 'x', 'x', 'x');
+      INSERT INTO orders (id, bar_session_id, session_hash, guest_name, cocktail_slug, cocktail_name, qty, status)
+        VALUES ('O1', 'OLD', 'h', 'Al', 's', 'S', 1, 'Received');
+      INSERT INTO eighty_six (night_id, slug, created_at) VALUES ('OLD', 'paloma', 'x');`);
+    db.exec(readFileSync(new URL('0004_one_open_night.sql', dir), 'utf8'));
+    const rows = (sql: string) => db.prepare(sql).all().map(r => ({ ...r }));
+    expect(rows('SELECT id, closed_at IS NULL AS open, closed_reason FROM bar_sessions ORDER BY id')).toEqual([
+      { id: 'NEW', open: 1, closed_reason: null },
+      { id: 'OLD', open: 0, closed_reason: 'duplicate' },
+      { id: 'PAST', open: 0, closed_reason: null },
+    ]);
+    expect(rows('SELECT id, night_id FROM rounds ORDER BY id')).toEqual([{ id: 'R0', night_id: 'PAST' }, { id: 'R1', night_id: 'NEW' }]);
+    expect(rows('SELECT night_id FROM items')).toEqual([{ night_id: 'NEW' }]);
+    expect(rows('SELECT bar_session_id FROM orders')).toEqual([{ bar_session_id: 'NEW' }]);
+    expect(rows("SELECT night_id FROM eighty_six WHERE night_id = 'NEW'")).toEqual([{ night_id: 'NEW' }]);
+    expect(() => db.exec("INSERT INTO bar_sessions (id, opened_by) VALUES ('X', 'owner')")).toThrow(/UNIQUE/);
+    db.exec("UPDATE bar_sessions SET closed_at = 'y' WHERE id = 'NEW'; INSERT INTO bar_sessions (id, opened_by) VALUES ('X', 'owner')");
+  });
+});
+
 describe('helpers', () => {
   it('summarises custom specs for ntfy', () => {
     expect(customSummary({ base: 'none', vibes: [], strength: 'normal', avoid: '', description: 'x', bartenders_choice: true, no_alcohol: true }))
       .toBe("Custom (no alcohol, bartender's choice)");
+  });
+});
+
+import { ipBucket, PIN_IP_FAILURES } from '../src/tabs';
+describe('ipBucket', () => {
+  it('keeps IPv4 as is and groups IPv6 by /64', () => {
+    expect(ipBucket('203.0.113.7')).toBe('203.0.113.7');
+    expect(ipBucket('2001:db8:abcd:12:1:2:3:4')).toBe('2001:db8:abcd:12::/64');
+    expect(ipBucket('2001:db8:abcd:0012::99')).toBe('2001:db8:abcd:12::/64');
+    expect(ipBucket('2001:db8::1')).toBe('2001:db8:0:0::/64');
   });
 });
