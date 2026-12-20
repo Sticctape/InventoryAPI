@@ -7,7 +7,7 @@ import { STAFF_TRANSITIONS, type ItemStatus, applyStatus, reopens, staffTransiti
 import { BAR_CLOSED_PUSH, customSummary, itemPushPayload } from '../src/pos-notify';
 import { fakePrice } from '../src/receipt';
 import { openBar as openBarRow } from '../src/orders';
-import { csvCell } from '../src/stats';
+import { csvCell, parseBound } from '../src/stats';
 import { PIN_ITERATIONS, TAB_CODE_ALPHABET, pinHash, pinIterations } from '../src/tabs';
 import { cleanText } from '../src/text';
 import { isAllowedPushEndpoint } from '../src/webpush';
@@ -698,6 +698,32 @@ describe('receipt', () => {
 });
 
 describe('stats and CSV', () => {
+  it('takes from/to as dates or full ISO timestamps (local midnight from the site)', () => {
+    expect(parseBound('2026-12-20', false)).toBe('2026-12-20T00:00:00.000Z');
+    expect(parseBound('2026-12-20', true)).toBe('2026-12-20T23:59:59.999Z');
+    expect(parseBound('2026-12-20T05:00:00.000Z', false)).toBe('2026-12-20T05:00:00.000Z');
+    expect(parseBound('2026-12-21T05:00:00.000Z', true)).toBe('2026-12-21T05:00:00.000Z');
+    expect(parseBound('2026-12-20T00:00:00-05:00', false)).toBe('2026-12-20T05:00:00.000Z');
+    expect(parseBound('2026-12-20T00:00:00.000+01:00', false)).toBe('2026-12-19T23:00:00.000Z');
+    expect(parseBound('2026-12-20T00:00:00.000 01:00', false)).toBe('2026-12-19T23:00:00.000Z'); // unencoded '+'
+    expect(parseBound('nonsense', false)).toBeNull();
+    expect(parseBound('12/20/2026', false)).toBeNull();
+    expect(parseBound(undefined, true)).toBeNull();
+  });
+
+  it('exports with full ISO bounds', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-20T06:30:00.000Z'));
+    await openBar();
+    const { key } = await newTab(guest);
+    await order(guest, key, [menuItem()]);
+    const rows = async (q: string) => (await (await call('GET', `/stats/export.csv?${q}`, undefined, { token: owner })).text()).trim().split('\r\n').length - 1;
+    expect(await rows(`from=${encodeURIComponent('2026-12-20T05:00:00.000Z')}&to=${encodeURIComponent('2026-12-21T05:00:00.000Z')}`)).toBe(1);
+    expect(await rows(`from=${encodeURIComponent('2026-12-20T07:00:00.000Z')}`)).toBe(0);
+    expect(await rows('from=2026-12-20T00:00:00-05:00&to=2026-12-20T01:00:00-05:00')).toBe(0);
+    expect(await rows('from=2026-12-20T01:00:00-05:00&to=2026-12-20T02:00:00-05:00')).toBe(1);
+  });
+
   it('escapes CSV and guards against formula injection', () => {
     expect(csvCell('a,b')).toBe('"a,b"');
     expect(csvCell('say "hi"')).toBe('"say ""hi"""');
