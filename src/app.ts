@@ -15,6 +15,7 @@ import {
 import { barState, closeNight, countOpenItemsTonight, currentNight, eightySix, touchNight } from './pos';
 import { barEvent, pushBarClosed } from './pos-notify';
 import { TAB_PUSH_TTL_S, MAX_PUSH_PER_TAB, fail, queueV2, registerPosRoutes, tabFromHeader } from './pos-routes';
+import { cleanOptional, cleanText } from './text';
 import { canSeeSpecs, fromBa, viewFor } from './views';
 import {
   PUSH_STATUSES, broadcast, hubStub, ntfyNewOrder, pushOrderStatus, queueEvent, vapidKeys,
@@ -184,7 +185,8 @@ app.post('/bar/open', async c => {
 
 // Body { open_items?: 'cancel' | 'complete' }. With open items and no choice: 409 open_items so the UI
 // can ask. The deployed legacy site sends no body at all: then the bar just closes and any open POS v2
-// items are cancelled ("Bar closed"), as before.
+// items are cancelled ("Bar closed"), as before. Leftover legacy /orders are cancelled in every mode
+// (closeNight, same transaction as the close).
 app.post('/bar/close', async c => {
   const r = staffOnly(c);
   if (r instanceof Response) return r;
@@ -220,6 +222,11 @@ app.post('/bar/close', async c => {
 // Orders
 // ---------------------------------------------------------------------------
 
+// Free text goes through the same sanitizer as POS v2 (src/text.ts).
+const LEGACY_NAME_MAX = 40;
+const LEGACY_NOTES_MAX = 120;
+const LEGACY_REASON_MAX = 120;
+
 app.post('/orders', async c => {
   const session = c.get('session');
   if (!session) return c.json({ error: 'Sign in to order' }, 401);
@@ -233,10 +240,10 @@ app.post('/orders', async c => {
   if (bar.paused) return c.json({ error: bar.pause_message || 'Ordering is paused for a moment', code: 'paused', message: bar.pause_message }, 409);
 
   const body = await c.req.json().catch(() => null) as Record<string, unknown> | null;
-  const name = typeof body?.name === 'string' ? body.name.trim().slice(0, 40) : '';
+  const name = cleanText(body?.name, LEGACY_NAME_MAX);
   const slug = typeof body?.cocktail === 'string' ? body.cocktail.trim() : '';
   const qty = Number(body?.qty ?? 1);
-  const notes = typeof body?.notes === 'string' ? body.notes.trim().slice(0, 120) : '';
+  const notes = cleanText(body?.notes, LEGACY_NOTES_MAX);
   if (!name || !slug || !Number.isInteger(qty) || qty < 1 || qty > 4) {
     return c.json({ error: 'Missing or invalid fields' }, 400);
   }
@@ -305,7 +312,7 @@ app.post('/orders/:id/status', async c => {
   const body = await c.req.json().catch(() => null) as { status?: unknown; reason?: unknown } | null;
   const status = typeof body?.status === 'string' ? body.status : '';
   if (!(STAFF_STATUSES as readonly string[]).includes(status)) return c.json({ error: 'Invalid status' }, 400);
-  const reason = typeof body?.reason === 'string' ? body.reason.trim().slice(0, 120) || null : null;
+  const reason = cleanOptional(body?.reason, LEGACY_REASON_MAX);
   const updated = (await setStatus(c.env, order, status, r, reason))!;
   defer(c, broadcast(c.env, queueEvent('order.updated', updated)));
   if (PUSH_STATUSES.includes(updated.status)) defer(c, pushOrderStatus(c.env, updated));

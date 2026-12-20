@@ -134,6 +134,23 @@ describe('text sanitizing', () => {
     expect(cleanText('\u{1F378}'.repeat(5), 3)).toBe('\u{1F378}'.repeat(3));
     expect(cleanText(42, 10)).toBe('');
   });
+
+  it('strips soft hyphens, fillers, invisible operators, annotation controls and tag characters; keeps ZWJ', () => {
+    expect(cleanText('Al\u00ADex\u061C \u2061\u2062\u2063\u2064\u180E\uFFF9x\uFFFA\uFFFB', 40)).toBe('Al ex x');
+    expect(cleanText('\u3164\u115F\u1160\uFFA0\u3164', 40)).toBe('');
+    expect(cleanText('a\u{E0001}\u{E0067}\u{E007F}b', 40)).toBe('a b');
+    const family = '\u{1F468}\u200D\u{1F469}\u200D\u{1F467}';
+    expect(cleanText(family, 40)).toBe(family);
+  });
+
+  it('a name of only Hangul fillers is empty and refused where a name is required', async () => {
+    await openBar();
+    const fillers = '\u3164\u3164\u115F\uFFA0';
+    const tab = await json('POST', '/tabs', { name: fillers }, { token: guest });
+    expect(tab.status).toBe(400);
+    expect(tab.body.code).toBe('bad_request');
+    expect((await json('POST', '/orders', { name: fillers, cocktail: SLUG }, { token: guest })).status).toBe(400);
+  });
 });
 
 describe('tabs', () => {
@@ -764,6 +781,45 @@ describe('review fixes', () => {
     const out = await json('POST', '/orders', { name: 'Al', cocktail: SLUG }, { token: guest });
     expect(out.status).toBe(409);
     expect(out.body.code).toBe('unavailable');
+  });
+
+  it('legacy /orders sanitize name, notes and staff reason like POS v2', async () => {
+    await openBar();
+    const r = await json('POST', '/orders', { name: ' A\u202El\u00AD\u200B ', cocktail: SLUG, notes: `no\nice\u{E0041}${'x'.repeat(200)}` }, { token: guest });
+    expect(r.status).toBe(201);
+    expect(r.body.guest_name).toBe('A l');
+    expect(r.body.notes.startsWith('no ice x')).toBe(true);
+    expect(Array.from(r.body.notes as string)).toHaveLength(120);
+    const d = await json('POST', `/orders/${r.body.id}/status`, { status: 'Declined', reason: '\u3164\u3164' }, { token: staff });
+    expect(d.body).toMatchObject({ status: 'Declined', status_reason: null });
+    const d2 = await json('POST', `/orders/${r.body.id}/status`, { status: 'Declined', reason: 'Out\u2066 of rye\r\n' }, { token: staff });
+    expect(d2.body.status_reason).toBe('Out of rye');
+  });
+
+  it('closing the bar (staff or auto) cancels leftover legacy orders, once, in every mode', async () => {
+    await openBar();
+    const a = (await json('POST', '/orders', { name: 'Al', cocktail: SLUG }, { token: guest })).body;
+    const b = (await json('POST', '/orders', { name: 'Bo', cocktail: SLUG }, { token: guest })).body;
+    await json('POST', `/orders/${b.id}/status`, { status: 'Picked Up' }, { token: staff });
+    const closed = await json('POST', '/bar/close', { open_items: 'complete' }, { token: staff });
+    expect(closed.body).toEqual({ open: false, affected: 0 });
+    expect((await json('GET', `/orders/${a.id}`, undefined, { token: guest })).body).toMatchObject({ status: 'Cancelled', status_reason: 'Bar closed' });
+    expect((await json('GET', `/orders/${b.id}`, undefined, { token: guest })).body.status).toBe('Picked Up');
+    const events = raw().prepare('SELECT from_status, to_status, by_role FROM order_events WHERE order_id = ? ORDER BY rowid').all(a.id);
+    expect(events).toEqual([
+      { from_status: null, to_status: 'Received', by_role: 'customer' },
+      { from_status: 'Received', to_status: 'Cancelled', by_role: 'staff' },
+    ]);
+    expect((raw().prepare('SELECT COUNT(*) AS n FROM bar_sessions WHERE closed_at IS NULL').get() as any).n).toBe(0);
+
+    // Auto-close by the cron does the same.
+    await openBar();
+    const c = (await json('POST', '/orders', { name: 'Cy', cocktail: SLUG }, { token: guest })).body;
+    const old = new Date(Date.now() - 5 * 3600_000).toISOString();
+    raw().prepare('UPDATE bar_sessions SET opened_at = ?, last_activity_at = ? WHERE closed_at IS NULL').run(old, old);
+    raw().prepare('UPDATE orders SET created_at = ?, updated_at = ?').run(old, old);
+    expect((await runPosCron(env)).auto_closed).toBe(true);
+    expect((raw().prepare('SELECT status, status_reason FROM orders WHERE id = ?').get(c.id) as any)).toEqual({ status: 'Cancelled', status_reason: 'Bar closed' });
   });
 
   it('a same-key replay of a custom round gets the round, never a refusal, and skips the limiter', async () => {

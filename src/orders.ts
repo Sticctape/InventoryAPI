@@ -41,10 +41,6 @@ export async function openBar(env: Env, by: Role) {
   return openBarSession(env);
 }
 
-export async function closeBar(env: Env) {
-  await env.DB.prepare("UPDATE bar_sessions SET closed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE closed_at IS NULL").run();
-}
-
 export async function getOrder(env: Env, id: string) {
   return env.DB.prepare('SELECT * FROM orders WHERE id = ?').bind(id).first<OrderRow>();
 }
