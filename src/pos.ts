@@ -5,7 +5,7 @@
 // writes second changes nothing and is told so (stale / in_progress), so concurrent taps are safe.
 import type { Env, Role } from './env';
 import { newId } from './orders';
-import { type TabRow, drinksTonight } from './tabs';
+import { PIN_IP_WINDOW_MS, PIN_LOCK_WINDOW_MS, type TabRow, drinksTonight } from './tabs';
 
 export type ItemStatus = 'received' | 'making' | 'needs_reply' | 'ready' | 'completed' | 'declined' | 'cancelled';
 export type Actor = Role | 'guest' | 'system';
@@ -629,6 +629,9 @@ export async function isIdle(env: Env, night: NightRow): Promise<boolean> {
 }
 
 export async function pruneOld(env: Env) {
-  await env.DB.prepare('DELETE FROM pin_failures WHERE at < ?').bind(Date.now() - 3600_000).run();
+  await env.DB.batch([
+    env.DB.prepare('DELETE FROM pin_failures WHERE at < ?').bind(Date.now() - PIN_LOCK_WINDOW_MS),
+    env.DB.prepare('DELETE FROM pin_ip_failures WHERE at < ?').bind(Date.now() - PIN_IP_WINDOW_MS),
+  ]);
   await expireIdempotencyKeys(env);
 }

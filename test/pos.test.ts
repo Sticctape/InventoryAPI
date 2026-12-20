@@ -212,6 +212,35 @@ describe('tabs', () => {
     expect((await json('POST', '/tabs/recover', { code: tab.code, pin: '2468' }, { token: guest })).status).toBe(200);
   });
 
+  it('caps failed PIN recoveries at 30 per IP per day across all tabs', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const { tab } = await newTab(guest, 'Mike', '2468');
+    const other = await newTab(guest, 'Sue', '1357');
+    let token = guest;
+    const recover = (code: string, pin: string, addr = '203.0.113.7') =>
+      json('POST', '/tabs/recover', { code, pin }, { token, headers: { 'CF-Connecting-IP': addr } });
+    const codes = new Set<string>();
+    while (codes.size < 30) {
+      const c = Array.from({ length: 4 }, () => TAB_CODE_ALPHABET[Math.floor(Math.random() * TAB_CODE_ALPHABET.length)]).join('');
+      if (c !== tab.code && c !== other.tab.code) codes.add(c);
+    }
+    // A success in between does not reset the IP's count.
+    expect((await recover(other.tab.code, '1357')).status).toBe(200);
+    for (const c of codes) expect((await recover(c, '0000')).body.code).toBe('bad_pin'); // 30 codes, 1 try each
+    const capped = await recover(tab.code, '2468');
+    expect(capped.status).toBe(429);
+    expect(capped.body.code).toBe('locked');
+    expect((await recover(other.tab.code, '1357')).status).toBe(429);
+    // Another IP is not affected, and the tab itself is not locked.
+    expect((await recover(tab.code, '2468', '198.51.100.9')).status).toBe(200);
+    // Refused attempts are not counted, so the cap lifts 24 h after the failures.
+    vi.setSystemTime(Date.now() + 24 * 3600_000 + 1);
+    await runPosCron(env);
+    expect((raw().prepare('SELECT COUNT(*) AS n FROM pin_ip_failures').get() as any).n).toBe(0);
+    token = await login('cus');
+    expect((await recover(tab.code, '2468')).status).toBe(200);
+  });
+
   it('per-IP limits apply to tab creation and PIN recovery', async () => {
     env.TAB_LIMITER = { limit: async () => ({ success: false }) } as unknown as RateLimit;
     env.PIN_LIMITER = { limit: async () => ({ success: false }) } as unknown as RateLimit;

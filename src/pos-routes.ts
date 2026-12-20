@@ -216,8 +216,10 @@ export function registerPosRoutes(app: Hono<AppEnv>) {
     const body = await jsonBody<any>(c);
     const code = normalizeCode(body?.code);
     if (!isTabCode(code) || !isPin(body?.pin)) return fail(c, 400, 'bad_request', 'Enter your 4-character tab code and 4-digit PIN');
-    const r = await recoverTab(c.env, code, body.pin);
+    const r = await recoverTab(c.env, code, body.pin, ip(c));
     if (!r.ok && r.reason === 'locked') return fail(c, 429, 'locked', 'Too many wrong PINs for this tab. Try again in an hour or ask the bartender.');
+    // Same shape as the per-tab lockout, which the site already handles.
+    if (!r.ok && r.reason === 'ip_locked') return fail(c, 429, 'locked', 'Too many wrong PINs from this device. Try again tomorrow or ask the bartender.');
     if (!r.ok) return fail(c, 401, 'bad_pin', "Wrong code or PIN. Tabs without a PIN can't be recovered: ask the bartender.");
     if (r.tab.banned) return fail(c, 403, 'tab_banned', 'This tab is closed. Talk to the bartender.');
     const key = await issueKey(c.env, r.tab.id);

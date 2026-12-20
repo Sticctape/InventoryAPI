@@ -11,6 +11,8 @@ export const PIN_ITERATIONS = 20_000;
 export const LEGACY_PIN_ITERATIONS = 100_000;
 export const PIN_LOCK_FAILURES = 5;
 export const PIN_LOCK_WINDOW_MS = 3600_000;
+export const PIN_IP_FAILURES = 30;               // failed recoveries per client IP, across all tab codes
+export const PIN_IP_WINDOW_MS = 24 * 3600_000;
 export const LAST_SEEN_EVERY_MS = 5 * 60_000;
 
 export interface TabRow {
@@ -209,26 +211,36 @@ export async function updateTab(env: Env, id: string, patch: { name?: string; pi
 
 export type RecoverResult =
   | { ok: true; tab: TabRow }
-  | { ok: false; reason: 'locked' | 'bad_pin' };
+  | { ok: false; reason: 'locked' | 'ip_locked' | 'bad_pin' };
 
-// PIN recovery with a lockout of PIN_LOCK_FAILURES failures per code per hour. The attempt is recorded
-// before the PIN is checked (and removed on success), so parallel guesses cannot get past the limit.
-export async function recoverTab(env: Env, code: string, pin: string): Promise<RecoverResult> {
+// PIN recovery with a lockout of PIN_LOCK_FAILURES failures per code per hour, and of PIN_IP_FAILURES
+// failures per client IP per day across all codes (so one client cannot walk through many tabs). The
+// attempt is recorded before the PIN is checked (and removed on success), so parallel guesses cannot
+// get past either limit. A success clears the code's failures but only this attempt of the IP's.
+export async function recoverTab(env: Env, code: string, pin: string, ip: string): Promise<RecoverResult> {
   const t = Date.now();
-  const since = t - PIN_LOCK_WINDOW_MS;
-  const [, counted] = await env.DB.batch([
+  const [, , byCode, byIp] = await env.DB.batch([
     env.DB.prepare('INSERT INTO pin_failures (code, at) VALUES (?, ?)').bind(code, t),
-    env.DB.prepare('SELECT COUNT(*) AS n, MAX(id) AS last FROM pin_failures WHERE code = ? AND at > ?').bind(code, since),
+    env.DB.prepare('INSERT INTO pin_ip_failures (ip, at) VALUES (?, ?)').bind(ip, t),
+    env.DB.prepare('SELECT COUNT(*) AS n, MAX(id) AS last FROM pin_failures WHERE code = ? AND at > ?').bind(code, t - PIN_LOCK_WINDOW_MS),
+    env.DB.prepare('SELECT COUNT(*) AS n, MAX(id) AS last FROM pin_ip_failures WHERE ip = ? AND at > ?').bind(ip, t - PIN_IP_WINDOW_MS),
   ]);
-  const row = (counted?.results as { n: number; last: number }[] | undefined)?.[0];
-  const attemptId = row?.last ?? null;
-  if ((row?.n ?? 0) > PIN_LOCK_FAILURES) {
-    await env.DB.prepare('DELETE FROM pin_failures WHERE id = ?').bind(attemptId).run();
-    return { ok: false, reason: 'locked' };
+  const codeRow = (byCode?.results as { n: number; last: number }[] | undefined)?.[0];
+  const ipRow = (byIp?.results as { n: number; last: number }[] | undefined)?.[0];
+  const forget = (alsoCode: boolean) => env.DB.batch([
+    env.DB.prepare('DELETE FROM pin_ip_failures WHERE id = ?').bind(ipRow?.last ?? null),
+    alsoCode
+      ? env.DB.prepare('DELETE FROM pin_failures WHERE code = ?').bind(code)
+      : env.DB.prepare('DELETE FROM pin_failures WHERE id = ?').bind(codeRow?.last ?? null),
+  ]);
+  const ipLocked = (ipRow?.n ?? 0) > PIN_IP_FAILURES;
+  if (ipLocked || (codeRow?.n ?? 0) > PIN_LOCK_FAILURES) {
+    await forget(false);
+    return { ok: false, reason: ipLocked ? 'ip_locked' : 'locked' };
   }
   const tab = isTabCode(code) ? await tabByCode(env, code) : null;
   if (!(await pinMatches(tab, pin))) return { ok: false, reason: 'bad_pin' };
-  await env.DB.prepare('DELETE FROM pin_failures WHERE code = ?').bind(code).run();
+  await forget(true);
   return { ok: true, tab: tab! };
 }
 

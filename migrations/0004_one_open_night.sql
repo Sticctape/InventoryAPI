@@ -1,4 +1,4 @@
--- At most one open bar night.
+-- At most one open bar night, and a per-IP cap on failed PIN recoveries.
 
 -- Two "Open bar" taps at the same moment could create two open nights. Before the unique index can be
 -- created, fold any extra open nights into the newest one (their rounds, items, legacy orders and 86
@@ -24,3 +24,11 @@ UPDATE bar_sessions SET closed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), close
 -- Every open night has the same key (1), so a second open night is a UNIQUE violation.
 CREATE UNIQUE INDEX IF NOT EXISTS one_open_night ON bar_sessions ((closed_at IS NULL)) WHERE closed_at IS NULL;
 
+-- Failed PIN recoveries per client IP (CF-Connecting-IP), for a daily cap across all tab codes.
+-- Rows older than 24 h are pruned by the 5-minute cron.
+CREATE TABLE IF NOT EXISTS pin_ip_failures (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ip TEXT NOT NULL,
+  at INTEGER NOT NULL                   -- unix milliseconds
+);
+CREATE INDEX IF NOT EXISTS idx_pin_ip_failures_ip ON pin_ip_failures (ip, at);

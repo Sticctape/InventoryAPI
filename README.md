@@ -341,6 +341,14 @@ and tested against the RFC 8291 test vector. On iPhone, Web Push only works afte
 The deployed (old) site keeps working: `/queue` serves the legacy shape unless `?v=2`, and `POST /bar/close` without
 a body behaves as before.
 
+### Migration 0004 (one open night, PIN cap per IP)
+
+Apply `0004_one_open_night.sql` **before** deploying the Worker that uses it
+(`npx wrangler d1 migrations apply streeter-api --remote`, then `npm run deploy`): PIN recovery writes to the new
+`pin_ip_failures` table and fails without it. The migration folds any extra open nights into the newest one (closed
+with `closed_reason = 'duplicate'`) before adding the unique index, so it is safe on existing data. The current
+Worker keeps working on the migrated database.
+
 ## Smoke test after a deploy
 
 `scripts/smoke.mjs` checks the live API and prints each check as it runs (Node.js 22+, no install needed):
