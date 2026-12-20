@@ -6,7 +6,8 @@ import type { BarState, CustomSpec, Item, ItemRow, Round } from './pos';
 import { parseCustom } from './pos';
 import { type PushTarget, sendPush } from './webpush';
 
-export type PosEventType = 'round.created' | 'item.updated' | 'round.updated' | 'bar.updated' | 'tab.updated';
+// queue.refresh carries no data: clients refetch (they treat any unknown event that way too).
+export type PosEventType = 'round.created' | 'item.updated' | 'round.updated' | 'bar.updated' | 'tab.updated' | 'queue.refresh';
 
 export function posEvent(type: PosEventType, data: Record<string, unknown>) {
   return { type, ...data, at: new Date().toISOString() };

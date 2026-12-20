@@ -587,6 +587,32 @@ describe('cron', () => {
     expect(hubEvents().some(e => e.type === 'item.updated' && e.item.status_reason === 'auto')).toBe(true);
   });
 
+  it('past 50 auto-completed items, sends one queue.refresh instead of dropping the rest', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    await openBar();
+    const ids: string[] = [];
+    for (let t = 0; t < 9; t++) {
+      const { key } = await newTab(staff, `T${t}`);
+      for (const it of (await order(staff, key, Array(6).fill(menuItem()))).body.round.items) ids.push(it.id);
+    }
+    const old = new Date(Date.now() - 31 * 60_000).toISOString();
+    raw().prepare("UPDATE items SET status = 'ready', ready_at = ?, status_at = ?").run(old, old);
+    hubCalls.length = 0;
+    expect((await runPosCron(env)).auto_completed).toBe(54);
+    const events = hubEvents();
+    expect(events.filter(e => e.type === 'item.updated')).toHaveLength(50);
+    const refresh = events.filter(e => e.type === 'queue.refresh');
+    expect(refresh).toHaveLength(1);
+    expect(refresh[0]).toMatchObject({ reason: 'auto_completed', count: 54 });
+
+    // At or under the limit: no refresh hint.
+    hubCalls.length = 0;
+    raw().prepare("UPDATE items SET status = 'ready', ready_at = ?, status_at = ? WHERE id IN (SELECT id FROM items LIMIT 50)").run(old, old);
+    await runPosCron(env);
+    expect(hubEvents().filter(e => e.type === 'item.updated')).toHaveLength(50);
+    expect(hubEvents().some(e => e.type === 'queue.refresh')).toBe(false);
+  });
+
   it('auto-closes a night idle for 4 hours and cancels leftovers', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     await openBar();
