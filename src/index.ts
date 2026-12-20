@@ -2,7 +2,8 @@
 // workerd refuses to start if the entry module exports anything else (constants, helpers).
 import { app, handleQueueSocket } from './app';
 import type { Env } from './env';
-import { PHOTO_PREFIX, handlePhoto, warmPhotos } from './photos';
+import { runScheduled } from './cron';
+import { PHOTO_PREFIX, handlePhoto } from './photos';
 
 export { QueueHub } from './hub';
 
@@ -15,10 +16,11 @@ export default {
     if (pathname.startsWith(PHOTO_PREFIX)) return handlePhoto(req, env, ctx);
     return app.fetch(req, env, ctx);
   },
-  // Cron: keep the R2 photo copy complete and pruned to the public bar.
-  async scheduled(_event, env, ctx) {
-    ctx.waitUntil(warmPhotos(env)
-      .then(r => console.log('warmPhotos', JSON.stringify(r)))
-      .catch(err => console.error('warmPhotos failed', err)));
+  // Crons (see src/cron.ts): every 5 min the POS jobs (auto-complete Ready, auto-close idle nights);
+  // every 6 h the R2 photo copy is completed and pruned to the public bar.
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(runScheduled(event.cron, env)
+      .then(r => console.log('cron', event.cron, JSON.stringify(r)))
+      .catch(err => console.error('cron failed', event.cron, err)));
   },
 } satisfies ExportedHandler<Env>;

@@ -200,7 +200,8 @@ describe('queue events and ntfy', () => {
     await call('POST', '/bar/close', undefined, owner);
     await settle();
 
-    const events = hubEvents();
+    // POS v2 also sends bar.updated on open/close; legacy clients ignore it.
+    const events = hubEvents().filter(e => e.type !== 'bar.updated');
     expect(events.map(e => [e.type, e.order?.status])).toEqual([
       ['bar.opened', undefined],
       ['order.created', 'Received'],

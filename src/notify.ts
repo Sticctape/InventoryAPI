@@ -24,7 +24,7 @@ export function hubStub(env: Env) {
   return env.QUEUE_HUB.get(env.QUEUE_HUB.idFromName(HUB_NAME));
 }
 
-export async function broadcast(env: Env, event: QueueEvent): Promise<void> {
+export async function broadcast(env: Env, event: QueueEvent | { type: string; at: string }): Promise<void> {
   const hub = hubStub(env);
   if (!hub) return;
   try {
