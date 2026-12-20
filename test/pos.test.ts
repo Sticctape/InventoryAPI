@@ -498,6 +498,11 @@ describe('queue and bar', () => {
     expect(legacy).toMatchObject({ open: true, orders: { open: [], done: [] } });
     const v2 = (await json('GET', '/queue', undefined, { token: staff, headers: { 'X-POS': '2' } })).body;
     expect(Object.keys(v2).sort()).toEqual(['bar', 'done', 'open']);
+    // v2 uses the POS error convention (a signed-in guest is 403, not a dead login); legacy keeps 401.
+    expect((await json('GET', '/queue?v=2', undefined, { token: guest })).body).toMatchObject({ code: 'forbidden' });
+    expect((await json('GET', '/queue?v=2', undefined, { token: guest })).status).toBe(403);
+    expect((await json('GET', '/queue?v=2')).status).toBe(401);
+    expect((await json('GET', '/queue', undefined, { token: guest })).status).toBe(401);
     const bar = (await json('GET', '/bar')).body;
     expect(bar).toMatchObject({ name: 'Streeters', open: true, paused: false, pause_message: null, eighty_six: [] });
     expect(bar.night_id).toMatch(/^[A-F0-9]{16}$/);
@@ -635,6 +640,7 @@ describe('stats and CSV', () => {
     const nights = (await json('GET', '/stats/nights', undefined, { token: owner })).body.nights;
     expect(nights[0]).toMatchObject({ items_completed: 1, tabs: 2, closed_at: null });
     const s = (await json('GET', `/stats/nights/${nights[0].id}`, undefined, { token: owner })).body;
+    expect(s.night).toEqual(nights[0]); // same NightSummary shape as the list (the stats screen shows `tabs`)
     expect(s.totals).toEqual({ rounds: 2, items: 3, completed: 1, declined: 1, cancelled: 0, customs: 1 });
     expect(s.top_drinks).toEqual([{ name: 'Final Ward', count: 2 }]);
     expect(s.top_tabs).toHaveLength(2);

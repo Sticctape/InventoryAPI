@@ -1,21 +1,22 @@
 // Owner stats per bar night and the CSV export.
 import type { Env } from './env';
 
-export async function nightsList(env: Env) {
-  return (await env.DB.prepare(
-    `SELECT b.id, b.opened_at, b.closed_at,
+type NightSummary = { id: string; opened_at: string; closed_at: string | null; items_completed: number; tabs: number };
+const NIGHT_SUMMARY = `SELECT b.id, b.opened_at, b.closed_at,
        (SELECT COUNT(*) FROM items i WHERE i.night_id = b.id AND i.status = 'completed') AS items_completed,
        (SELECT COUNT(DISTINCT r.tab_id) FROM rounds r WHERE r.night_id = b.id) AS tabs
-     FROM bar_sessions b ORDER BY b.opened_at DESC LIMIT 200`,
-  ).all<{ id: string; opened_at: string; closed_at: string | null; items_completed: number; tabs: number }>()).results;
+     FROM bar_sessions b`;
+
+export async function nightsList(env: Env) {
+  return (await env.DB.prepare(`${NIGHT_SUMMARY} ORDER BY b.opened_at DESC LIMIT 200`).all<NightSummary>()).results;
 }
 
 const MADE = `COALESCE(NULLIF(i.made_name, ''), CASE WHEN i.type = 'custom' THEN 'Custom request' ELSE i.cocktail_name END)`;
 const SERVED = `i.status NOT IN ('declined','cancelled')`;
 
 export async function nightStats(env: Env, id: string) {
-  const night = await env.DB.prepare('SELECT id, opened_at, closed_at FROM bar_sessions WHERE id = ?').bind(id)
-    .first<{ id: string; opened_at: string; closed_at: string | null }>();
+  // Same shape as a GET /stats/nights entry (the stats screen shows its tab count).
+  const night = await env.DB.prepare(`${NIGHT_SUMMARY} WHERE b.id = ?`).bind(id).first<NightSummary>();
   if (!night) return null;
   const totals = await env.DB.prepare(
     `SELECT (SELECT COUNT(*) FROM rounds WHERE night_id = ?1) AS rounds,

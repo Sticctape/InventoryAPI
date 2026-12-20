@@ -303,8 +303,13 @@ app.post('/orders/:id/status', async c => {
 // POS v2 shape { bar, open, done } with ?v=2 or X-POS: 2; otherwise the legacy orders shape the
 // deployed site still reads.
 app.get('/queue', async c => {
-  if (!requireQueueRole(c)) return c.json({ error: 'Unauthorized' }, 401);
-  if (c.req.query('v') === '2' || c.req.header('X-POS') === '2') {
+  const v2 = c.req.query('v') === '2' || c.req.header('X-POS') === '2';
+  if (!requireQueueRole(c)) {
+    // v2 follows the POS error convention: a signed-in guest gets 403, so the site does not treat it as a dead login.
+    if (v2) return c.get('session') ? fail(c, 403, 'forbidden', 'Bar staff only') : fail(c, 401, 'login_required', 'Sign in first');
+    return c.json({ error: 'Unauthorized' }, 401);
+  }
+  if (v2) {
     c.header('Cache-Control', 'no-store');
     return c.json(await queueV2(c.env));
   }
