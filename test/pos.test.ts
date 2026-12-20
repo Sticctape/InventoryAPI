@@ -6,6 +6,7 @@ import { runPosCron, runScheduled, POS_CRON } from '../src/cron';
 import { STAFF_TRANSITIONS, type ItemStatus, applyStatus, reopens, staffTransitionError } from '../src/pos';
 import { BAR_CLOSED_PUSH, customSummary, itemPushPayload } from '../src/pos-notify';
 import { fakePrice } from '../src/receipt';
+import { openBar as openBarRow } from '../src/orders';
 import { csvCell } from '../src/stats';
 import { PIN_ITERATIONS, TAB_CODE_ALPHABET, pinHash, pinIterations } from '../src/tabs';
 import { cleanText } from '../src/text';
@@ -969,6 +970,20 @@ describe('review fixes', () => {
     expect((await order(guest, key, [menuItem()])).body.code).toBe('too_many_open');
   });
 
+  it('two parallel "Open bar" taps open one night and both get it', async () => {
+    const [a, b] = await Promise.all([openBar(), openBar()]);
+    expect([a.status, b.status]).toEqual([200, 200]);
+    const [ja, jb] = [await a.json() as any, await b.json() as any];
+    expect(ja.session.id).toBe(jb.session.id);
+    expect(raw().prepare('SELECT COUNT(*) AS n FROM bar_sessions').get()).toEqual({ n: 1 });
+    // Same race straight on openBar(): both read "no open night" before either inserts.
+    await call('POST', '/bar/close', undefined, { token: owner });
+    const [x, y] = await Promise.all([openBarRow(env, 'owner'), openBarRow(env, 'staff')]);
+    expect(x!.id).toBe(y!.id);
+    expect(raw().prepare('SELECT COUNT(*) AS n FROM bar_sessions WHERE closed_at IS NULL').get()).toEqual({ n: 1 });
+    expect(() => raw().prepare("INSERT INTO bar_sessions (id, opened_by) VALUES ('DUP', 'owner')").run()).toThrow(/UNIQUE/);
+  });
+
   it('/rounds/mine open holds only rounds of the current open night', async () => {
     await openBar();
     const { key } = await newTab(guest);
@@ -1086,6 +1101,39 @@ describe('review fixes', () => {
       expect(done.body.item.ba_cocktail_id).toBe(777);
       expect(baWrites.filter(w => w.init?.method === 'POST').length).toBe(posts); // adopted, no second create
     });
+  });
+});
+
+describe('migration 0004', () => {
+  it('folds duplicate open nights into the newest before adding the unique index', async () => {
+    const { DatabaseSync } = await import('node:sqlite');
+    const { readFileSync } = await import('node:fs');
+    const dir = new URL('../migrations/', import.meta.url);
+    const db = new DatabaseSync(':memory:');
+    for (const f of ['0001_orders.sql', '0002_realtime.sql', '0003_pos_v2.sql']) db.exec(readFileSync(new URL(f, dir), 'utf8'));
+    db.exec(`INSERT INTO bar_sessions (id, opened_at, opened_by) VALUES
+        ('OLD', '2026-01-01T20:00:00.000Z', 'owner'), ('NEW', '2026-01-01T20:00:00.500Z', 'staff'), ('PAST', '2025-01-01T20:00:00.000Z', 'owner');
+      UPDATE bar_sessions SET closed_at = '2025-01-02T02:00:00.000Z' WHERE id = 'PAST';
+      INSERT INTO tabs (id, name, code, created_at, last_seen_at) VALUES ('T', 'Mike', 'ABCD', 'x', 'x');
+      INSERT INTO rounds (id, night_id, tab_id, created_by_role, created_at) VALUES ('R1', 'OLD', 'T', 'customer', 'x'), ('R0', 'PAST', 'T', 'customer', 'x');
+      INSERT INTO items (id, round_id, night_id, tab_id, position, type, cocktail_name, status, created_at, updated_at, status_at)
+        VALUES ('I1', 'R1', 'OLD', 'T', 0, 'menu', 'Final Ward', 'received', 'x', 'x', 'x');
+      INSERT INTO orders (id, bar_session_id, session_hash, guest_name, cocktail_slug, cocktail_name, qty, status)
+        VALUES ('O1', 'OLD', 'h', 'Al', 's', 'S', 1, 'Received');
+      INSERT INTO eighty_six (night_id, slug, created_at) VALUES ('OLD', 'paloma', 'x');`);
+    db.exec(readFileSync(new URL('0004_one_open_night.sql', dir), 'utf8'));
+    const rows = (sql: string) => db.prepare(sql).all().map(r => ({ ...r }));
+    expect(rows('SELECT id, closed_at IS NULL AS open, closed_reason FROM bar_sessions ORDER BY id')).toEqual([
+      { id: 'NEW', open: 1, closed_reason: null },
+      { id: 'OLD', open: 0, closed_reason: 'duplicate' },
+      { id: 'PAST', open: 0, closed_reason: null },
+    ]);
+    expect(rows('SELECT id, night_id FROM rounds ORDER BY id')).toEqual([{ id: 'R0', night_id: 'PAST' }, { id: 'R1', night_id: 'NEW' }]);
+    expect(rows('SELECT night_id FROM items')).toEqual([{ night_id: 'NEW' }]);
+    expect(rows('SELECT bar_session_id FROM orders')).toEqual([{ bar_session_id: 'NEW' }]);
+    expect(rows("SELECT night_id FROM eighty_six WHERE night_id = 'NEW'")).toEqual([{ night_id: 'NEW' }]);
+    expect(() => db.exec("INSERT INTO bar_sessions (id, opened_by) VALUES ('X', 'owner')")).toThrow(/UNIQUE/);
+    db.exec("UPDATE bar_sessions SET closed_at = 'y' WHERE id = 'NEW'; INSERT INTO bar_sessions (id, opened_by) VALUES ('X', 'owner')");
   });
 });
 
