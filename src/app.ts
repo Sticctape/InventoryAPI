@@ -15,6 +15,7 @@ import {
 import { barState, closeNight, countOpenItemsTonight, currentNight, eightySix, touchNight } from './pos';
 import { barEvent, pushBarClosed } from './pos-notify';
 import { TAB_PUSH_TTL_S, MAX_PUSH_PER_TAB, fail, queueV2, registerPosRoutes, tabFromHeader } from './pos-routes';
+import { withSecurityHeaders } from './security';
 import { cleanOptional, cleanText } from './text';
 import { canSeeSpecs, fromBa, viewFor } from './views';
 import {
@@ -31,6 +32,13 @@ const allowedOrigins = (env: Env) => env.ALLOWED_ORIGINS.split(',').map(o => o.t
 // ---------------------------------------------------------------------------
 // Middleware
 // ---------------------------------------------------------------------------
+
+// First, so it also covers CORS refusals, errors and 404s.
+app.use('*', async (c, next) => {
+  await next();
+  const res = withSecurityHeaders(c.res);
+  if (res !== c.res) c.res = res;
+});
 
 app.use('*', async (c, next) => {
   const origins = allowedOrigins(c.env);

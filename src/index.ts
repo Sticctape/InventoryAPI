@@ -4,17 +4,20 @@ import { app, handleQueueSocket } from './app';
 import type { Env } from './env';
 import { runScheduled } from './cron';
 import { PHOTO_PREFIX, handlePhoto } from './photos';
+import { withSecurityHeaders } from './security';
 
 export { QueueHub } from './hub';
 
 export default {
-  fetch(req, env, ctx) {
+  async fetch(req, env, ctx) {
     const { pathname } = new URL(req.url);
-    // The WebSocket upgrade is handled outside Hono so the 101 response passes through untouched.
-    if (pathname === '/api/v2/queue/ws') return handleQueueSocket(req, env);
+    // The WebSocket upgrade is handled outside Hono so the 101 response passes through untouched
+    // (withSecurityHeaders skips 101s; its JSON refusals still get the headers).
+    if (pathname === '/api/v2/queue/ws') return withSecurityHeaders(await handleQueueSocket(req, env));
     // Photos are public, cookie-less and cacheable: outside Hono so no CORS/auth/Vary headers apply.
-    if (pathname.startsWith(PHOTO_PREFIX)) return handlePhoto(req, env, ctx);
-    return app.fetch(req, env, ctx);
+    // Their own stricter CSP is kept.
+    if (pathname.startsWith(PHOTO_PREFIX)) return withSecurityHeaders(await handlePhoto(req, env, ctx));
+    return app.fetch(req, env, ctx); // the app adds the headers itself (src/app.ts middleware)
   },
   // Crons (see src/cron.ts): every 5 min the POS jobs (auto-complete Ready, auto-close idle nights);
   // every 6 h the R2 photo copy is completed and pruned to the public bar.

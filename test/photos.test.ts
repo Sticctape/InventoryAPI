@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { app } from '../src/app';
 import worker from '../src/index';
+import { withSecurityHeaders } from '../src/security';
 import { fetchFromBa, parsePhotoPath, photoVersion, sniffImageType, upstreamUrls, warmPhotos } from '../src/photos';
 import { JPEG, OTHER_BAR_COCKTAIL, SPEC_COCKTAIL, WEBP, makeEnv, makeR2, mockBa } from './helpers';
 
@@ -213,5 +214,47 @@ describe('warmPhotos cron', () => {
     const second = await warmPhotos(env);
     expect(second).toMatchObject({ fetched: 0, failed: 0 });
     expect(ba.calls.some(u => u.includes('/uploads/'))).toBe(false);
+  });
+});
+
+describe('security headers', () => {
+  const API_CSP = "default-src 'none'; frame-ancestors 'none'";
+  const expectApiHeaders = (r: Response) => {
+    expect(r.headers.get('X-Content-Type-Options')).toBe('nosniff');
+    expect(r.headers.get('Content-Security-Policy')).toBe(API_CSP);
+    expect(r.headers.get('Referrer-Policy')).toBe('no-referrer');
+  };
+
+  it('are on API responses, errors, 404s and CORS refusals', async () => {
+    expectApiHeaders(await get('/api/v2/me', { Origin: 'https://streeter.cc' }));
+    expectApiHeaders(await get('/api/v2/nope', { Origin: 'https://streeter.cc' }));
+    expectApiHeaders(await get('/api/v2/me', { Origin: 'https://evil.test' }));
+    ba.state.down = true;
+    const down = await get('/api/v2/cocktails/final-ward-1', { Origin: 'https://streeter.cc' });
+    expect(down.status).toBe(502);
+    expectApiHeaders(down);
+    // WebSocket refusals (outside Hono) too.
+    expectApiHeaders(await get('/api/v2/queue/ws', { Upgrade: 'websocket', Origin: 'https://streeter.cc' }));
+  });
+
+  it('keep the photo proxy\'s own stricter CSP', async () => {
+    const r = await get(FW);
+    expect(r.status).toBe(200);
+    expect(r.headers.get('Content-Security-Policy')).toBe("default-src 'none'; sandbox");
+    expect(r.headers.get('Referrer-Policy')).toBe('no-referrer');
+    expectApiHeaders(await get('/api/v2/photos/nope'));
+  });
+
+  it('leave 101 upgrades alone and copy responses with immutable headers', () => {
+    const upgrade = { status: 101, headers: { has: () => false, set: () => { throw new Error('immutable'); } } } as unknown as Response;
+    expect(withSecurityHeaders(upgrade)).toBe(upgrade);
+    const frozen = new Response('x', { status: 200, headers: { 'Content-Type': 'text/plain' } });
+    Object.defineProperty(frozen, 'headers', { value: new Proxy(frozen.headers, {
+      get: (t, p) => (p === 'set' ? () => { throw new TypeError('immutable'); } : Reflect.get(t, p, t).bind?.(t) ?? Reflect.get(t, p, t)),
+    }) });
+    const out = withSecurityHeaders(frozen);
+    expect(out).not.toBe(frozen);
+    expect(out.headers.get('Content-Type')).toBe('text/plain');
+    expectApiHeaders(out);
   });
 });
