@@ -79,15 +79,16 @@ export function parseBound(v: string | undefined, end: boolean): string | null {
   return Number.isFinite(t) ? new Date(t).toISOString() : null;
 }
 
-export async function exportCsv(env: Env, from: string | null, to: string | null): Promise<string> {
+// `night` (a bar night id) takes precedence over from/to.
+export async function exportCsv(env: Env, from: string | null, to: string | null, night: string | null = null): Promise<string> {
   const rows = (await env.DB.prepare(
     `SELECT i.night_id, i.round_id, i.id AS item_id, i.created_at, t.name AS tab_name, t.code AS tab_code, i.type,
        ${MADE} AS drink, i.for_name, i.status, i.status_reason,
        CASE WHEN i.ready_at IS NOT NULL THEN CAST(ROUND((julianday(i.ready_at) - julianday(i.created_at)) * 86400) AS INTEGER) END AS ready_seconds,
        i.rating
      FROM items i LEFT JOIN tabs t ON t.id = i.tab_id
-     WHERE (?1 IS NULL OR i.created_at >= ?1) AND (?2 IS NULL OR i.created_at <= ?2)
+     WHERE (?1 IS NULL OR i.created_at >= ?1) AND (?2 IS NULL OR i.created_at <= ?2) AND (?3 IS NULL OR i.night_id = ?3)
      ORDER BY i.created_at, i.position LIMIT 50000`,
-  ).bind(from, to).all<Record<string, unknown>>()).results;
+  ).bind(night ? null : from, night ? null : to, night).all<Record<string, unknown>>()).results;
   return [csvRow([...CSV_COLUMNS]), ...rows.map(r => csvRow(CSV_COLUMNS.map(c => r[c])))].join('\r\n') + '\r\n';
 }

@@ -7,7 +7,8 @@ import { newId } from './orders';
 
 export const TAB_CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; // no 0 O 1 I L
 export const TAB_NAME_MAX = 40;
-export const PIN_ITERATIONS = 100_000;
+export const PIN_ITERATIONS = 20_000;
+export const LEGACY_PIN_ITERATIONS = 100_000;
 export const PIN_LOCK_FAILURES = 5;
 export const PIN_LOCK_WINDOW_MS = 3600_000;
 export const LAST_SEEN_EVERY_MS = 5 * 60_000;
@@ -66,12 +67,23 @@ export function randomCode(): string {
 const hex = (bytes: Uint8Array) => Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
 const unhex = (s: string) => Uint8Array.from(s.match(/../g) ?? [], h => Number.parseInt(h, 16));
 
-export async function pinHash(pin: string, saltHex: string): Promise<string> {
+// Stored as "pbkdf2$<iterations>$<hex>" so the cost can change without breaking stored hashes. A
+// 4-digit PIN's real protection is the lockout (5 wrong per code per hour), not hash cost, and Workers
+// CPU time is limited, so 20k iterations. A bare 64-char hex hash is the earlier 100k format.
+export async function pinHash(pin: string, saltHex: string, iterations = PIN_ITERATIONS): Promise<string> {
   const key = await crypto.subtle.importKey('raw', enc.encode(pin), 'PBKDF2', false, ['deriveBits']);
   const bits = await crypto.subtle.deriveBits(
-    { name: 'PBKDF2', hash: 'SHA-256', salt: unhex(saltHex), iterations: PIN_ITERATIONS }, key, 256,
+    { name: 'PBKDF2', hash: 'SHA-256', salt: unhex(saltHex), iterations }, key, 256,
   );
-  return hex(new Uint8Array(bits));
+  return `pbkdf2$${iterations}$${hex(new Uint8Array(bits))}`;
+}
+
+// The iteration count of a stored hash, or null if the format is unknown.
+export function pinIterations(stored: string): number | null {
+  if (/^[0-9a-f]{64}$/.test(stored)) return LEGACY_PIN_ITERATIONS;
+  const m = /^pbkdf2\$(\d{4,7})\$[0-9a-f]{64}$/.exec(stored);
+  const n = m ? Number(m[1]) : NaN;
+  return Number.isInteger(n) && n >= 1000 && n <= 1_000_000 ? n : null;
 }
 
 export async function newPin(pin: string) {
@@ -89,8 +101,12 @@ function timingSafeEqual(a: string, b: string): boolean {
 // Always runs PBKDF2 once, also for tabs without a PIN, so timing does not tell them apart.
 export async function pinMatches(tab: TabRow | null, pin: string): Promise<boolean> {
   const salt = tab?.pin_salt ?? '00'.repeat(16);
-  const got = await pinHash(pin, salt);
-  return !!tab?.pin_hash && timingSafeEqual(got, tab.pin_hash);
+  const stored = tab?.pin_hash ?? null;
+  const iterations = (stored && pinIterations(stored)) || PIN_ITERATIONS;
+  const got = await pinHash(pin, salt, iterations);
+  if (!stored) return false;
+  const want = stored.startsWith('pbkdf2$') ? stored : `pbkdf2$${iterations}$${stored}`;
+  return timingSafeEqual(got, want);
 }
 
 export async function drinksTonight(env: Env, tabIds: string[]): Promise<Map<string, number>> {
@@ -167,8 +183,14 @@ export async function touchTab(env: Env, tabId: string) {
     .bind(at.toISOString(), tabId, new Date(at.getTime() - LAST_SEEN_EVERY_MS).toISOString()).run();
 }
 
-export async function forgetKey(env: Env, key: string) {
-  await env.DB.prepare('DELETE FROM tab_keys WHERE key_hash = ?').bind(await sha256Hex(key)).run();
+// Forgets this device: its tab key, the push subscription it names (when bound to this tab), and every
+// subscription of this tab registered by the same login, so the tab's drink updates stop arriving here.
+export async function forgetKey(env: Env, key: string, tabId: string, sessionHash: string, endpoint: string | null) {
+  await env.DB.batch([
+    env.DB.prepare('DELETE FROM tab_keys WHERE key_hash = ?').bind(await sha256Hex(key)),
+    env.DB.prepare('DELETE FROM push_subscriptions WHERE tab_id = ? AND (session_hash = ? OR endpoint = ?)')
+      .bind(tabId, sessionHash, endpoint ?? ''),
+  ]);
 }
 
 export async function updateTab(env: Env, id: string, patch: { name?: string; pin?: string | null; banned?: boolean }) {

@@ -10,8 +10,10 @@ import { parseCustom } from './pos';
 
 export const DEFAULT_DRAFT_BAR = '2';
 
+// `ambiguous`: the request may have created the cocktail anyway (network error after sending, 5xx,
+// redirect, unreadable Location), so the caller must look for it before trying again.
 export class BaWriteError extends Error {
-  constructor(public status: number, public code: string, message: string) { super(message); }
+  constructor(public status: number, public code: string, message: string, public ambiguous = false) { super(message); }
 }
 
 function headers(env: Env): Record<string, string> {
@@ -59,7 +61,7 @@ export async function createDraft(env: Env, body: ReturnType<typeof draftCocktai
   try {
     r = await fetch(api(env, '/cocktails'), { method: 'POST', headers: headers(env), body: JSON.stringify(body), redirect: 'manual' });
   } catch {
-    throw new BaWriteError(502, 'ba_unavailable', 'Bar Assistant is unreachable');
+    throw new BaWriteError(502, 'ba_unavailable', 'Bar Assistant is unreachable', true);
   }
   if (r.status === 422) {
     const detail = await r.json().catch(() => null) as { message?: unknown } | null;
@@ -72,9 +74,14 @@ export async function createDraft(env: Env, body: ReturnType<typeof draftCocktai
   if (r.status === 401 || r.status === 403) {
     throw new BaWriteError(502, 'ba_forbidden', 'BA_WRITE_TOKEN was refused: it needs cocktails.write + cocktails.read and membership of the draft bar');
   }
-  if (!r.ok) throw new BaWriteError(502, 'ba_error', `Bar Assistant answered ${r.status}`);
-  const slug = decodeURIComponent((r.headers.get('Location') ?? '').split('?')[0]!.split('/').pop() ?? '');
-  if (!slug) throw new BaWriteError(502, 'ba_error', 'Bar Assistant did not say where the cocktail was created');
+  if (!r.ok) throw new BaWriteError(502, 'ba_error', `Bar Assistant answered ${r.status}`, r.status >= 500 || r.status < 400);
+  let slug = '';
+  try {
+    slug = decodeURIComponent((r.headers.get('Location') ?? '').split('?')[0]!.split('/').pop() ?? '');
+  } catch {
+    slug = '';
+  }
+  if (!slug) throw new BaWriteError(502, 'ba_error', 'Bar Assistant did not say where the cocktail was created', true);
   return slug;
 }
 
@@ -86,6 +93,23 @@ export async function draftId(env: Env, slug: string): Promise<number | null> {
     const body = await r.json() as { data?: { id?: unknown } };
     const id = Number(body.data?.id);
     return Number.isInteger(id) && id > 0 ? id : null;
+  } catch {
+    return null;
+  }
+}
+
+// A cocktail in the draft bar whose name is exactly `name` (the newest if several), or null if there is
+// none or the search fails. BA's filter[name] matches substrings, so the exact match is checked here.
+export async function findDraftByName(env: Env, name: string): Promise<{ id: number; slug: string } | null> {
+  try {
+    const q = new URLSearchParams({ 'filter[name]': name, per_page: '50' });
+    const r = await fetch(api(env, `/cocktails?${q}`), { headers: headers(env), redirect: 'manual' });
+    if (!r.ok) return null;
+    const body = await r.json() as { data?: { id?: unknown; slug?: unknown; name?: unknown }[] };
+    const hits = (Array.isArray(body.data) ? body.data : [])
+      .filter(d => d.name === name && typeof d.slug === 'string' && Number.isInteger(Number(d.id)) && Number(d.id) > 0)
+      .sort((a, b) => Number(b.id) - Number(a.id));
+    return hits[0] ? { id: Number(hits[0].id), slug: hits[0].slug as string } : null;
   } catch {
     return null;
   }

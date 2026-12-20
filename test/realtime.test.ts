@@ -129,8 +129,8 @@ const hubEvents = () => hubCalls.filter(h => h.url.endsWith('/broadcast')).map(h
 describe('queue tickets', () => {
   it('only staff and owner can get one', async () => {
     expect((await call('POST', '/queue/ticket')).status).toBe(401);
-    expect((await call('POST', '/queue/ticket', undefined, await login('cus'))).status).toBe(401);
-    expect((await call('POST', '/queue/ticket', undefined, await login('frd'))).status).toBe(401);
+    expect((await call('POST', '/queue/ticket', undefined, await login('cus'))).status).toBe(403);
+    expect((await call('POST', '/queue/ticket', undefined, await login('frd'))).status).toBe(403);
     for (const pw of ['stf', 'own']) {
       const r = await call('POST', '/queue/ticket', undefined, await login(pw));
       expect(r.status).toBe(200);

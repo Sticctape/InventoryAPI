@@ -12,8 +12,8 @@ import {
   MAX_OPEN_PER_GUEST, STAFF_STATUSES, countOpenForGuest, createOrder, getOrder,
   openBar, openBarSession, ordersForGuest, publicOrder, queue, setStatus,
 } from './orders';
-import { barState, closeNight, countOpenItemsTonight, touchNight } from './pos';
-import { barEvent } from './pos-notify';
+import { barState, closeNight, countOpenItemsTonight, currentNight, eightySix, touchNight } from './pos';
+import { barEvent, pushBarClosed } from './pos-notify';
 import { TAB_PUSH_TTL_S, MAX_PUSH_PER_TAB, fail, queueV2, registerPosRoutes, tabFromHeader } from './pos-routes';
 import { canSeeSpecs, fromBa, viewFor } from './views';
 import {
@@ -163,9 +163,17 @@ app.get('/cocktails/:slug', async c => {
 // Bar open / close
 // ---------------------------------------------------------------------------
 
-app.post('/bar/open', async c => {
+// Older staff endpoints: not signed in -> 401; signed in without a queue role -> 403 (a 401 would make
+// the site drop the guest's login).
+function staffOnly(c: Context<AppEnv>): Role | Response {
   const r = requireQueueRole(c);
-  if (!r) return c.json({ error: 'Unauthorized' }, 401);
+  if (r) return r;
+  return c.get('session') ? c.json({ error: 'Bar staff only' }, 403) : c.json({ error: 'Unauthorized' }, 401);
+}
+
+app.post('/bar/open', async c => {
+  const r = staffOnly(c);
+  if (r instanceof Response) return r;
   const session = await openBar(c.env, r);
   await touchNight(c.env, session!.id);
   const bar = await barState(c.env);
@@ -178,8 +186,8 @@ app.post('/bar/open', async c => {
 // can ask. The deployed legacy site sends no body at all: then the bar just closes and any open POS v2
 // items are cancelled ("Bar closed"), as before.
 app.post('/bar/close', async c => {
-  const r = requireQueueRole(c);
-  if (!r) return c.json({ error: 'Unauthorized' }, 401);
+  const r = staffOnly(c);
+  if (r instanceof Response) return r;
   const text = await c.req.text().catch(() => '');
   let mode: 'cancel' | 'complete' = 'cancel';
   if (text.trim()) {
@@ -197,7 +205,9 @@ app.post('/bar/close', async c => {
     }
   }
   const wasOpen = !!(await openBarSession(c.env));
-  const { affected } = wasOpen ? await closeNight(c.env, mode, r) : { affected: 0 };
+  const closed = wasOpen ? await closeNight(c.env, mode, r) : null;
+  const affected = closed?.affected ?? 0;
+  if (closed?.mode === 'cancel') defer(c, pushBarClosed(c.env, closed.items));
   if (wasOpen) {
     defer(c, broadcast(c.env, queueEvent('bar.closed')));
     defer(c, barEvent(c.env, await barState(c.env)));
@@ -218,8 +228,9 @@ app.post('/orders', async c => {
     return c.json({ error: 'Slow down - too many orders, try again in a minute' }, 429);
   }
 
-  const bar = await openBarSession(c.env);
+  const bar = await currentNight(c.env);
   if (!bar) return c.json({ error: 'The bar is closed right now' }, 409);
+  if (bar.paused) return c.json({ error: bar.pause_message || 'Ordering is paused for a moment', code: 'paused', message: bar.pause_message }, 409);
 
   const body = await c.req.json().catch(() => null) as Record<string, unknown> | null;
   const name = typeof body?.name === 'string' ? body.name.trim().slice(0, 40) : '';
@@ -234,6 +245,7 @@ app.post('/orders', async c => {
   const m = await menu(c.env, 'owner');
   const item = m.categories.flatMap((cat: any) => cat.items).find((i: any) => i.type === 'cocktail' && i.slug === slug);
   if (!item) return c.json({ error: "That drink isn't on tonight's menu" }, 400);
+  if ((await eightySix(c.env, bar.id)).includes(slug)) return c.json({ error: `${item.name} just ran out`, code: 'unavailable' }, 409);
 
   const hash = await sha256Hex(session.jti);
   if (session.role !== 'owner' && session.role !== 'staff'
@@ -286,8 +298,8 @@ app.delete('/orders/:id', async c => {
 });
 
 app.post('/orders/:id/status', async c => {
-  const r = requireQueueRole(c);
-  if (!r) return c.json({ error: 'Unauthorized' }, 401);
+  const r = staffOnly(c);
+  if (r instanceof Response) return r;
   const order = await getOrder(c.env, c.req.param('id'));
   if (!order) return c.json({ error: 'Order not found' }, 404);
   const body = await c.req.json().catch(() => null) as { status?: unknown; reason?: unknown } | null;
@@ -307,7 +319,7 @@ app.get('/queue', async c => {
   if (!requireQueueRole(c)) {
     // v2 follows the POS error convention: a signed-in guest gets 403, so the site does not treat it as a dead login.
     if (v2) return c.get('session') ? fail(c, 403, 'forbidden', 'Bar staff only') : fail(c, 401, 'login_required', 'Sign in first');
-    return c.json({ error: 'Unauthorized' }, 401);
+    return c.get('session') ? c.json({ error: 'Bar staff only' }, 403) : c.json({ error: 'Unauthorized' }, 401);
   }
   if (v2) {
     c.header('Cache-Control', 'no-store');
@@ -334,7 +346,8 @@ export const TICKET_TTL_MS = 30_000;
 // random ticket that is valid for 30 seconds and works once. Only its SHA-256 is stored.
 app.post('/queue/ticket', async c => {
   const session = c.get('session');
-  if (!session || !QUEUE_ROLES.includes(session.role)) return c.json({ error: 'Unauthorized' }, 401);
+  if (!session) return c.json({ error: 'Unauthorized' }, 401);
+  if (!QUEUE_ROLES.includes(session.role)) return c.json({ error: 'Bar staff only' }, 403);
   const now = Date.now();
   const ticket = b64url(crypto.getRandomValues(new Uint8Array(32)));
   await c.env.DB.batch([

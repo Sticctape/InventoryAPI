@@ -4,10 +4,10 @@ import { app } from '../src/app';
 import { b64url } from '../src/auth';
 import { runPosCron, runScheduled, POS_CRON } from '../src/cron';
 import { STAFF_TRANSITIONS, type ItemStatus } from '../src/pos';
-import { customSummary } from '../src/pos-notify';
+import { BAR_CLOSED_PUSH, customSummary, itemPushPayload } from '../src/pos-notify';
 import { fakePrice } from '../src/receipt';
 import { csvCell } from '../src/stats';
-import { TAB_CODE_ALPHABET } from '../src/tabs';
+import { PIN_ITERATIONS, TAB_CODE_ALPHABET, pinHash, pinIterations } from '../src/tabs';
 import { cleanText } from '../src/text';
 import { isAllowedPushEndpoint } from '../src/webpush';
 import { makeEnv, mockBa } from './helpers';
@@ -25,7 +25,8 @@ let hubCalls: { url: string; body: any }[];
 let ntfyCalls: { headers: Headers; body: string }[];
 let pushCalls: string[];
 let baWrites: { url: string; init?: RequestInit }[];
-let baWriteMode: 'ok' | 'reject' | 'down';
+let baWriteMode: 'ok' | 'reject' | 'down' | 'created-500' | 'bad-location';
+let baDrafts: { id: number; slug: string; name: string }[];
 
 const ctx = () => ({ waitUntil: (p: Promise<unknown>) => { pending.push(p); }, passThroughOnException: () => {}, props: {} }) as unknown as ExecutionContext;
 async function settle() { while (pending.length) await Promise.all(pending.splice(0)); }
@@ -90,7 +91,7 @@ beforeEach(async () => {
     NTFY_URL: NTFY,
   });
   ba = mockBa();
-  pending = []; hubCalls = []; ntfyCalls = []; pushCalls = []; baWrites = []; baWriteMode = 'ok';
+  pending = []; hubCalls = []; ntfyCalls = []; pushCalls = []; baWrites = []; baWriteMode = 'ok'; baDrafts = [];
   vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input instanceof Request ? input.url : input);
     if (url === NTFY) { ntfyCalls.push({ headers: new Headers(init?.headers), body: String(init?.body) }); return new Response('{}'); }
@@ -102,7 +103,14 @@ beforeEach(async () => {
       if (h.get('Bar-Assistant-Bar-Id') !== '2') return new Response('{}', { status: 403 });
       if (init?.method === 'POST' && url === 'https://ba.test/api/cocktails') {
         if (baWriteMode === 'reject') return Response.json({ message: 'The instructions field is required.' }, { status: 422 });
+        baDrafts.push({ id: 777, slug: 'smoky-riff-2', name: JSON.parse(String(init.body)).name });
+        if (baWriteMode === 'created-500') return new Response('oops', { status: 500 });
+        if (baWriteMode === 'bad-location') return new Response(null, { status: 201, headers: { Location: '/api/cocktails/%E0%A4%A' } });
         return new Response(null, { status: 201, headers: { Location: '/api/cocktails/smoky-riff-2' } });
+      }
+      if (url.startsWith('https://ba.test/api/cocktails?')) {
+        const q = new URL(url).searchParams.get('filter[name]') ?? '';
+        return Response.json({ data: [{ id: 5, slug: 'smoky-riff-old', name: `${q} (old)` }, ...baDrafts.filter(d => d.name.includes(q))] });
       }
       if (url === 'https://ba.test/api/cocktails/smoky-riff-2') return Response.json({ data: { id: 777, slug: 'smoky-riff-2' } });
       return new Response('{}', { status: 404 });
@@ -498,11 +506,12 @@ describe('queue and bar', () => {
     expect(legacy).toMatchObject({ open: true, orders: { open: [], done: [] } });
     const v2 = (await json('GET', '/queue', undefined, { token: staff, headers: { 'X-POS': '2' } })).body;
     expect(Object.keys(v2).sort()).toEqual(['bar', 'done', 'open']);
-    // v2 uses the POS error convention (a signed-in guest is 403, not a dead login); legacy keeps 401.
+    // A signed-in guest is 403 (not a dead login) on v2 and legacy alike; no login is 401.
     expect((await json('GET', '/queue?v=2', undefined, { token: guest })).body).toMatchObject({ code: 'forbidden' });
     expect((await json('GET', '/queue?v=2', undefined, { token: guest })).status).toBe(403);
     expect((await json('GET', '/queue?v=2')).status).toBe(401);
-    expect((await json('GET', '/queue', undefined, { token: guest })).status).toBe(401);
+    expect((await json('GET', '/queue', undefined, { token: guest })).status).toBe(403); // legacy too: 403 keeps the guest signed in
+    expect((await json('GET', '/queue')).status).toBe(401);
     const bar = (await json('GET', '/bar')).body;
     expect(bar).toMatchObject({ name: 'Streeters', open: true, paused: false, pause_message: null, eighty_six: [] });
     expect(bar.night_id).toMatch(/^[A-F0-9]{16}$/);
@@ -724,6 +733,261 @@ describe('save to Bar Assistant', () => {
     expect(sent.instructions).toBeTruthy();
     expect(sent.description).toContain('Avoid: egg');
     expect((await json('POST', `/items/${item.id}/save-to-ba`, undefined, { token: owner })).body.code).toBe('already_saved');
+  });
+});
+
+describe('review fixes', () => {
+  const countingLimiter = () => {
+    const keys: string[] = [];
+    return { keys, limiter: { limit: async ({ key }: { key: string }) => { keys.push(key); return { success: true }; } } as unknown as RateLimit };
+  };
+  const status = (id: string, s: string, version: number, extra: Record<string, unknown> = {}) =>
+    json('POST', `/items/${id}/status`, { status: s, version, ...extra }, { token: staff });
+  const subCount = () => (raw().prepare('SELECT COUNT(*) AS n FROM push_subscriptions').get() as any).n as number;
+
+  it('auto-close counts legacy /orders activity; legacy orders honour pause and 86', async () => {
+    await openBar();
+    const fiveHoursAgo = new Date(Date.now() - 5 * 3600_000).toISOString();
+    raw().prepare('UPDATE bar_sessions SET opened_at = ?, last_activity_at = ?').run(fiveHoursAgo, fiveHoursAgo);
+    expect((await call('POST', '/orders', { name: 'Al', cocktail: SLUG }, { token: guest })).status).toBe(201);
+    expect((await runPosCron(env)).auto_closed).toBe(false); // only a legacy order, but it is recent
+    raw().prepare('UPDATE orders SET created_at = ?, updated_at = ?').run(fiveHoursAgo, fiveHoursAgo);
+    expect((await runPosCron(env)).auto_closed).toBe(true);
+
+    await openBar();
+    await json('POST', '/bar/pause', { paused: true, message: 'Ice run, 5 min' }, { token: staff });
+    const paused = await json('POST', '/orders', { name: 'Al', cocktail: SLUG }, { token: guest });
+    expect(paused.status).toBe(409);
+    expect(paused.body).toMatchObject({ error: 'Ice run, 5 min', code: 'paused' });
+    await json('POST', '/bar/pause', { paused: false }, { token: staff });
+    await json('POST', '/menu/86', { slug: SLUG, out: true }, { token: staff });
+    const out = await json('POST', '/orders', { name: 'Al', cocktail: SLUG }, { token: guest });
+    expect(out.status).toBe(409);
+    expect(out.body.code).toBe('unavailable');
+  });
+
+  it('a same-key replay of a custom round gets the round, never a refusal, and skips the limiter', async () => {
+    await openBar();
+    const { key } = await newTab(guest);
+    const lim = countingLimiter();
+    env.ORDER_LIMITER = lim.limiter;
+    const first = await order(guest, key, [customItem()], 'custom-same-key');
+    expect(first.status).toBe(201);
+    expect(lim.keys).toHaveLength(1);
+
+    // Sequential retry: 200 with the same round, no custom_limit, limiter untouched.
+    const again = await order(guest, key, [customItem()], 'custom-same-key');
+    expect(again.status).toBe(200);
+    expect(again.body.round.id).toBe(first.body.round.id);
+    expect(lim.keys).toHaveLength(1);
+
+    // A parallel duplicate whose first key lookups ran before the other insert committed: the refusal
+    // (custom_limit here) re-checks the key and answers with the round.
+    const db = env.DB as any;
+    const prepare = db.prepare;
+    for (const hide of [1, 2]) {
+      let hidden = hide;
+      db.prepare = (sql: string) => {
+        if (hidden > 0 && sql.startsWith('SELECT * FROM rounds WHERE tab_id = ? AND idempotency_key = ?')) {
+          hidden--;
+          return { bind: () => ({ first: async () => null }) };
+        }
+        return prepare(sql);
+      };
+      const raced = await order(guest, key, [customItem()], 'custom-same-key');
+      db.prepare = prepare;
+      expect([hide, raced.status, raced.body.round?.id]).toEqual([hide, 200, first.body.round.id]);
+    }
+    expect((raw().prepare('SELECT COUNT(*) AS n FROM rounds').get() as any).n).toBe(1);
+    // A paused bar does not turn a replay into an error either.
+    await json('POST', '/bar/pause', { paused: true }, { token: staff });
+    expect((await order(guest, key, [customItem()], 'custom-same-key')).status).toBe(200);
+  });
+
+  it('forget drops the named and same-login push subscriptions; banned tabs get no pushes; delete removes subs', async () => {
+    await useVapid();
+    await openBar();
+    const { key, tab } = await newTab(guest);
+    const a = await pushSub('https://fcm.googleapis.com/fcm/send/a');
+    const b = await pushSub('https://fcm.googleapis.com/fcm/send/b');
+    const otherLogin = await login('cus');
+    const c2 = await pushSub('https://fcm.googleapis.com/fcm/send/c');
+    await json('POST', '/push/subscribe', a, { token: guest, tab: key });
+    await json('POST', '/push/subscribe', b, { token: otherLogin, tab: key });
+    await json('POST', '/push/subscribe', c2, { token: otherLogin, tab: key });
+    expect(subCount()).toBe(3);
+
+    // Endpoint b (registered by another login) is named; a is this login's. c stays.
+    expect((await json('POST', '/tabs/me/forget', { endpoint: b.endpoint }, { token: guest, tab: key })).status).toBe(200);
+    expect(raw().prepare('SELECT endpoint FROM push_subscriptions').all()).toEqual([{ endpoint: c2.endpoint }]);
+
+    expect((raw().prepare('SELECT COUNT(*) AS n FROM tab_keys WHERE tab_id = ?').get(tab.id) as any).n).toBe(0); // and the device key
+
+    // Banned tabs get no guest pushes.
+    const t2 = await newTab(guest, 'Bo');
+    await json('POST', '/push/subscribe', a, { token: guest, tab: t2.key });
+    const item = (await order(guest, t2.key, [menuItem()])).body.round.items[0];
+    await json('PATCH', `/tabs/${t2.tab.id}`, { banned: true }, { token: owner });
+    await status(item.id, 'ready', 1);
+    await settle();
+    expect(pushCalls).toHaveLength(0);
+
+    await json('DELETE', `/tabs/${t2.tab.id}`, undefined, { token: owner });
+    expect((raw().prepare('SELECT COUNT(*) AS n FROM push_subscriptions WHERE tab_id = ?').get(t2.tab.id) as any).n).toBe(0);
+  });
+
+  it('pushes when staff cancel an item and once per tab when closing the bar cancels leftovers', async () => {
+    await useVapid();
+    await openBar();
+    const { key } = await newTab(guest);
+    await json('POST', '/push/subscribe', await pushSub('https://fcm.googleapis.com/fcm/send/x'), { token: guest, tab: key });
+    const items = (await order(guest, key, [menuItem(), menuItem(), menuItem()])).body.round.items;
+    await json('DELETE', `/items/${items[0].id}`, undefined, { token: guest, tab: key }); // guest's own cancel: no push
+    await settle();
+    expect(pushCalls).toHaveLength(0);
+    await status(items[1].id, 'cancelled', 1, { reason: 'Out of rye' });
+    await settle();
+    expect(pushCalls).toHaveLength(1);
+    await order(guest, key, [menuItem()]);
+    await json('POST', '/bar/close', { open_items: 'cancel' }, { token: staff }); // 2 leftovers, one tab
+    await settle();
+    expect(pushCalls).toHaveLength(2);
+
+    const row = { ...itemRow(items[2].id) };
+    expect(row).toMatchObject({ status: 'cancelled', status_reason: 'Bar closed' });
+    expect(itemPushPayload(row, null)).toMatchObject({ body: BAR_CLOSED_PUSH });
+    expect(itemPushPayload({ ...row, status_reason: 'Out of rye' }, null).body).toBe('Final Ward: Out of rye');
+  });
+
+  it('refuses completed -> ready once the night is closed', async () => {
+    await openBar();
+    const { key } = await newTab(guest);
+    const item = (await order(guest, key, [menuItem()])).body.round.items[0];
+    await status(item.id, 'ready', 1);
+    await status(item.id, 'completed', 2);
+    await call('POST', '/bar/close', undefined, { token: owner });
+    const r = await status(item.id, 'ready', 3);
+    expect(r.status).toBe(409);
+    expect(r.body).toMatchObject({ code: 'bad_transition', detail: 'night_closed' });
+  });
+
+  it('/rounds/mine open holds only rounds of the current open night', async () => {
+    await openBar();
+    const { key } = await newTab(guest);
+    const old = (await order(guest, key, [menuItem()])).body.round;
+    await call('POST', '/bar/close', { open_items: 'complete' }, { token: owner });
+    setItem(old.items[0].id, { status: 'making' }); // a leftover open item in a closed night
+    let mine = (await json('GET', '/rounds/mine', undefined, { token: guest, tab: key })).body;
+    expect(mine.open).toEqual([]);
+    expect(mine.history[0].rounds.map((r: any) => r.id)).toEqual([old.id]);
+    await openBar();
+    const now = (await order(guest, key, [menuItem()])).body.round;
+    mine = (await json('GET', '/rounds/mine', undefined, { token: guest, tab: key })).body;
+    expect(mine.open.map((r: any) => r.id)).toEqual([now.id]);
+    expect(mine.history.flatMap((n: any) => n.rounds.map((r: any) => r.id))).toEqual([old.id]);
+  });
+
+  it('limits PIN changes per tab and stores PINs as pbkdf2$20000$..., still reading 100k hashes', async () => {
+    const { key, tab } = await newTab(guest);
+    const lim = countingLimiter();
+    env.PIN_LIMITER = lim.limiter;
+    await json('PATCH', '/tabs/me', { name: 'Mo' }, { token: guest, tab: key });
+    expect(lim.keys).toEqual([]);
+    expect((await json('PATCH', '/tabs/me', { pin: '1357' }, { token: guest, tab: key })).status).toBe(200);
+    expect(lim.keys).toEqual([`pin-set:${tab.id}`]);
+    const stored = (raw().prepare('SELECT pin_hash FROM tabs').get() as any).pin_hash as string;
+    expect(stored).toMatch(/^pbkdf2\$20000\$[0-9a-f]{64}$/);
+    expect(PIN_ITERATIONS).toBe(20_000);
+    expect((await json('POST', '/tabs/recover', { code: tab.code, pin: '1357' }, { token: guest })).status).toBe(200);
+
+    // A hash in the earlier format (bare hex, 100k iterations) still verifies.
+    const salt = (raw().prepare('SELECT pin_salt FROM tabs').get() as any).pin_salt as string;
+    const legacy = (await pinHash('2468', salt, 100_000)).split('$')[2]!;
+    raw().prepare('UPDATE tabs SET pin_hash = ?').run(legacy);
+    expect((await json('POST', '/tabs/recover', { code: tab.code, pin: '2468' }, { token: guest })).status).toBe(200);
+    expect(pinIterations('nonsense')).toBeNull();
+
+    env.PIN_LIMITER = { limit: async () => ({ success: false }) } as unknown as RateLimit;
+    expect((await json('PATCH', '/tabs/me', { pin: '1111' }, { token: guest, tab: key })).status).toBe(429);
+    expect((await json('PATCH', '/tabs/me', { pin: null }, { token: guest, tab: key })).status).toBe(200); // removing is not limited
+  });
+
+  it('/made needs a slug or name, refuses cancelled/declined items and checks an optional version', async () => {
+    await openBar();
+    const { key } = await newTab(guest);
+    const [a, b] = (await order(guest, key, [customItem(), menuItem()])).body.round.items;
+    expect((await json('POST', `/items/${a.id}/made`, {}, { token: staff })).status).toBe(400);
+    expect((await json('POST', `/items/${a.id}/made`, { name: '  ' }, { token: staff })).status).toBe(400);
+    expect((await json('POST', `/items/${a.id}/made`, { name: 'Riff', version: 7 }, { token: staff })).body.code).toBe('stale');
+    const ok = await json('POST', `/items/${a.id}/made`, { name: 'Riff', version: 1 }, { token: staff });
+    expect(ok.body.item).toMatchObject({ made_name: 'Riff', version: 2 });
+    await status(b.id, 'declined', 1);
+    const refused = await json('POST', `/items/${b.id}/made`, { name: 'Riff' }, { token: staff });
+    expect(refused.status).toBe(409);
+    expect(refused.body.code).toBe('bad_transition');
+  });
+
+  it('exports one night with ?night= (taking precedence over from/to)', async () => {
+    await openBar();
+    const { key } = await newTab(guest);
+    await order(guest, key, [menuItem()]);
+    const first = (raw().prepare('SELECT id FROM bar_sessions').get() as any).id as string;
+    await call('POST', '/bar/close', { open_items: 'complete' }, { token: owner });
+    await openBar();
+    await order(guest, key, [menuItem(), menuItem()]);
+    const lines = async (q: string) => (await (await call('GET', `/stats/export.csv${q}`, undefined, { token: owner })).text()).trim().split('\r\n');
+    expect(await lines('')).toHaveLength(4);
+    const one = await lines(`?night=${first}&to=2000-01-01`);
+    expect(one).toHaveLength(2);
+    expect(one[1]!.startsWith(`${first},`)).toBe(true);
+    expect(await lines('?night=NOPE')).toHaveLength(1);
+  });
+
+  describe('save to Bar Assistant when the outcome is unclear', () => {
+    async function ready() {
+      await openBar();
+      const { key } = await newTab(guest);
+      const item = (await order(guest, key, [customItem()])).body.round.items[0];
+      env.BA_WRITE_TOKEN = 'ba-write';
+      setItem(item.id, { status: 'completed', made_name: 'Smoky riff', completed_at: new Date().toISOString() });
+      return item;
+    }
+    const save = (id: string) => json('POST', `/items/${id}/save-to-ba`, undefined, { token: owner });
+
+    it('adopts a cocktail that was created despite a 5xx, by exact name', async () => {
+      const item = await ready();
+      baWriteMode = 'created-500';
+      const r = await save(item.id);
+      expect(r.status).toBe(200);
+      expect(r.body.item.ba_cocktail_id).toBe(777); // not the "(old)" substring match
+      expect(itemRow(item.id).ba_cocktail_slug).toBe('smoky-riff-2');
+    });
+
+    it('adopts on an undecodable Location instead of throwing', async () => {
+      const item = await ready();
+      baWriteMode = 'bad-location';
+      const r = await save(item.id);
+      expect(r.status).toBe(200);
+      expect(r.body.item.ba_cocktail_id).toBe(777);
+    });
+
+    it('keeps the claim when BA is unreachable, then searches again once it expires', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      const item = await ready();
+      baWriteMode = 'down';
+      const r = await save(item.id);
+      expect(r.body.code).toBe('ba_unavailable');
+      expect(itemRow(item.id).ba_cocktail_slug).toMatch(/^pending:\d+$/); // not released
+      baWriteMode = 'ok';
+      expect((await save(item.id)).body.code).toBe('save_in_progress');
+      // Meanwhile the first POST did land after all.
+      baDrafts.push({ id: 777, slug: 'smoky-riff-2', name: 'Smoky riff' });
+      vi.setSystemTime(Date.now() + 2 * 60_000 + 1);
+      const posts = baWrites.filter(w => w.init?.method === 'POST').length;
+      const done = await save(item.id);
+      expect(done.body.item.ba_cocktail_id).toBe(777);
+      expect(baWrites.filter(w => w.init?.method === 'POST').length).toBe(posts); // adopted, no second create
+    });
   });
 });
 

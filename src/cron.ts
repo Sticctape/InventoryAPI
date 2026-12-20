@@ -1,7 +1,7 @@
 // Scheduled jobs. index.ts dispatches on event.cron.
 import type { Env } from './env';
 import { autoCompleteReady, barState, closeNight, currentNight, getItem, isIdle, itemView, pruneOld } from './pos';
-import { emit } from './pos-notify';
+import { emit, pushBarClosed } from './pos-notify';
 import { warmPhotos } from './photos';
 
 export const POS_CRON = '*/5 * * * *';
@@ -18,9 +18,11 @@ export async function runPosCron(env: Env) {
   let closed = 0;
   let autoClosed = false;
   if (night && await isIdle(env, night)) {
-    closed = (await closeNight(env, 'cancel', 'system', 'auto')).affected;
+    const res = await closeNight(env, 'cancel', 'system', 'auto');
+    closed = res.affected;
     autoClosed = true;
     await emit(env, 'bar.updated', { bar: await barState(env, null) });
+    await pushBarClosed(env, res.items).catch(err => console.error('Push failed', err));
   }
   await pruneOld(env);
   return { auto_completed: completed.length, auto_closed: autoClosed, cancelled_at_close: closed };

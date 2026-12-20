@@ -54,12 +54,12 @@ crons = ["17 */6 * * *", "*/5 * * * *"]
 [[ratelimits]]
 name = "LOGIN_LIMITER"
 namespace_id = "2001"
-simple = { limit = 20, period = 60 }
+simple = { limit = 60, period = 60 }
 
 [[ratelimits]]
 name = "ORDER_LIMITER"
 namespace_id = "2002"
-simple = { limit = 3, period = 60 }
+simple = { limit = 6, period = 60 }
 
 [[ratelimits]]
 name = "PHOTO_LIMITER"
@@ -69,18 +69,20 @@ simple = { limit = 120, period = 60 }
 [[ratelimits]]
 name = "ORDER_IP_LIMITER"
 namespace_id = "2003"
-simple = { limit = 30, period = 60 }
+simple = { limit = 60, period = 60 }
 
-# POS v2: new tabs per IP, and PIN recovery attempts per IP (on top of 5 wrong PINs / tab code / hour).
+# Sized for a house party where every guest shares one home IP: the per-IP limits are generous and the
+# real guards are per tab / per session (ORDER_LIMITER) and per tab code (5 wrong PINs / hour).
+# POS v2: new tabs per IP; PIN recovery per IP and PIN changes per tab (PATCH /tabs/me).
 [[ratelimits]]
 name = "TAB_LIMITER"
 namespace_id = "2005"
-simple = { limit = 5, period = 60 }
+simple = { limit = 30, period = 60 }
 
 [[ratelimits]]
 name = "PIN_LIMITER"
 namespace_id = "2006"
-simple = { limit = 10, period = 60 }
+simple = { limit = 20, period = 60 }
 
 # Realtime bar queue: one QueueHub instance holds the staff WebSockets (Hibernation API).
 [[durable_objects.bindings]]

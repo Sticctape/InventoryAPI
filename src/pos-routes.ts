@@ -1,8 +1,9 @@
 // POS v2 routes (see the API contract): tabs, rounds and items, the staff queue actions, pause / 86,
 // receipts and owner stats. Registered on the main app by registerPosRoutes().
 import type { Context, Hono } from 'hono';
+import { sha256Hex } from './auth';
 import { BarAssistantError } from './ba';
-import { BaWriteError, createDraft, draftCocktail, draftId } from './bawrite';
+import { BaWriteError, createDraft, draftCocktail, draftId, findDraftByName } from './bawrite';
 import type { AppEnv, Env, Role, Session } from './env';
 import { defer, ip, jsonBody, limited, requireQueueRole, role } from './http';
 import { cocktail, menu, menuCocktails } from './menu';
@@ -198,6 +199,9 @@ export function registerPosRoutes(app: Hono<AppEnv>) {
     }
     if (body?.pin !== undefined) {
       if (body.pin !== null && !isPin(body.pin)) return fail(c, 400, 'bad_request', 'PIN must be 4 digits');
+      if (body.pin !== null && await limited(c.env.PIN_LIMITER, `pin-set:${g.tab.id}`)) {
+        return fail(c, 429, 'rate_limited', 'Too many PIN changes, try again in a minute');
+      }
       patch.pin = body.pin;
     }
     const tab = (await updateTab(c.env, g.tab.id, patch))!;
@@ -223,7 +227,9 @@ export function registerPosRoutes(app: Hono<AppEnv>) {
   app.post('/tabs/me/forget', async c => {
     const g = await needTab(c);
     if (g instanceof Response) return g;
-    await forgetKey(c.env, c.req.header('X-Tab-Key')!);
+    const endpoint = (await jsonBody<any>(c))?.endpoint;
+    await forgetKey(c.env, c.req.header('X-Tab-Key')!, g.tab.id, await sha256Hex(g.session.jti),
+      typeof endpoint === 'string' && endpoint.length <= 1024 ? endpoint : null);
     return ok(c, { ok: true });
   });
 
@@ -323,15 +329,24 @@ export function registerPosRoutes(app: Hono<AppEnv>) {
     }
     if (previous) await expireIdempotencyKeys(c.env, tab.id);
 
+    // Before any refusal: a parallel request with the same key may have created the round meanwhile.
+    // Then this one is a replay and gets that round, not an error.
+    const refuse = async (status: number, code: string, error: string, extra: Record<string, unknown> = {}) => {
+      const made = await roundByKey(c.env, tab.id, key);
+      return made ? ok(c, { round: await roundView(c.env, made.id) }) : fail(c, status, code, error, extra);
+    };
+
     const items = parseRoundItems(await jsonBody<any>(c));
     if (typeof items === 'string') return fail(c, 400, 'bad_request', items);
 
     const night = await currentNight(c.env);
-    if (!night) return fail(c, 409, 'closed', roundErrors.closed[1]);
-    if (night.paused) return fail(c, 409, 'paused', night.pause_message || roundErrors.paused[1], { message: night.pause_message });
+    if (!night) return refuse(409, 'closed', roundErrors.closed[1]);
+    if (night.paused) return refuse(409, 'paused', night.pause_message || roundErrors.paused[1], { message: night.pause_message });
 
+    // Replays never reach the limiters (the key was looked up above and is re-checked here).
+    if (await roundByKey(c.env, tab.id, key)) return refuse(409, 'conflict', roundErrors.conflict[1]);
     if (await limited(c.env.ORDER_LIMITER, `round:${tab.id}`) || await limited(c.env.ORDER_IP_LIMITER, `order-ip:${ip(c)}`)) {
-      return fail(c, 429, 'rate_limited', 'Slow down - too many orders, try again in a minute');
+      return refuse(429, 'rate_limited', 'Slow down - too many orders, try again in a minute');
     }
 
     // Menu drinks must be on tonight's menu and not 86'd. Customs never need Bar Assistant.
@@ -350,19 +365,19 @@ export function registerPosRoutes(app: Hono<AppEnv>) {
           it.cocktail_name = m.name;
         }
       });
-      if (bad.length) return fail(c, 409, 'unavailable', roundErrors.unavailable[1], { items: bad, names });
+      if (bad.length) return refuse(409, 'unavailable', roundErrors.unavailable[1], { items: bad, names });
     }
 
     const exempt = session.role === 'owner' || session.role === 'staff';
     const counts = await openCounts(c.env, tab.id);
     const customs = items.filter(i => i.type === 'custom').length;
-    if (counts.customs + customs > MAX_OPEN_CUSTOM_PER_TAB) return fail(c, 409, 'custom_limit', roundErrors.custom_limit[1]);
-    if (!exempt && counts.items + items.length > MAX_OPEN_ITEMS_PER_TAB) return fail(c, 429, 'too_many_open', roundErrors.too_many_open[1]);
+    if (counts.customs + customs > MAX_OPEN_CUSTOM_PER_TAB) return refuse(409, 'custom_limit', roundErrors.custom_limit[1]);
+    if (!exempt && counts.items + items.length > MAX_OPEN_ITEMS_PER_TAB) return refuse(429, 'too_many_open', roundErrors.too_many_open[1]);
 
     const res = await createRound(c.env, { night, tab, role: session.role, key, items, exemptFromCap: exempt });
     if (!res.ok) {
       const [status, message] = roundErrors[res.code];
-      return fail(c, status, res.code, message);
+      return refuse(status, res.code, message);
     }
     const round = (await roundView(c.env, res.round.id))!;
     if (!res.created) return ok(c, { round });
@@ -459,7 +474,7 @@ export function registerPosRoutes(app: Hono<AppEnv>) {
     const updated = await applyStatus(c.env, item, to, r, reason);
     if (!updated) return fail(c, 409, 'stale', 'Already updated', { item: await itemView(c.env, (await getItem(c.env, item.id))!) });
     defer(c, itemEvent(c.env, updated));
-    if (to === 'ready' || to === 'declined') defer(c, pushItemStatus(c.env, updated));
+    if (to === 'ready' || to === 'declined' || to === 'cancelled') defer(c, pushItemStatus(c.env, updated));
     return ok(c, { item: await itemView(c.env, updated) });
   });
 
@@ -489,9 +504,16 @@ export function registerPosRoutes(app: Hono<AppEnv>) {
     const item = await anyItem(c);
     if (item instanceof Response) return item;
     const body = await jsonBody<any>(c);
+    if (body?.version !== undefined && !Number.isInteger(body.version)) return fail(c, 400, 'bad_request', 'version must be an integer');
+    if (body?.version !== undefined && item.version !== body.version) return fail(c, 409, 'stale', 'Already updated', { item: await itemView(c.env, item) });
+    if (item.status === 'cancelled' || item.status === 'declined') {
+      return fail(c, 409, 'bad_transition', `This drink was ${item.status}`, { item: await itemView(c.env, item) });
+    }
+    const hasSlug = body?.slug !== undefined && body.slug !== null && body.slug !== '';
     let made_slug: string | null = null;
     let made_name = cleanOptional(body?.name, MADE_NAME_MAX);
-    if (body?.slug !== undefined && body.slug !== null && body.slug !== '') {
+    if (!hasSlug && !made_name) return fail(c, 400, 'bad_request', 'Give a cocktail (slug) or a name');
+    if (hasSlug) {
       const slug = typeof body.slug === 'string' ? body.slug.trim().toLowerCase() : '';
       if (!SLUG.test(slug)) return fail(c, 400, 'unknown_cocktail', 'Unknown cocktail');
       try {
@@ -503,7 +525,12 @@ export function registerPosRoutes(app: Hono<AppEnv>) {
         throw err;
       }
     }
-    await updateItemFields(c.env, item.id, { made_slug, made_name });
+    const guard = `AND status NOT IN ('cancelled','declined')${Number.isInteger(body?.version) ? ` AND version = ${Number(body.version)}` : ''}`;
+    if (!(await updateItemFields(c.env, item.id, { made_slug, made_name }, guard))) {
+      const now = (await getItem(c.env, item.id))!;
+      const code = now.status === 'cancelled' || now.status === 'declined' ? 'bad_transition' : 'stale';
+      return fail(c, 409, code, code === 'stale' ? 'Already updated' : `This drink was ${now.status}`, { item: await itemView(c.env, now) });
+    }
     const updated = (await getItem(c.env, item.id))!;
     defer(c, itemEvent(c.env, updated));
     return ok(c, { item: await itemView(c.env, updated) });
@@ -580,7 +607,10 @@ export function registerPosRoutes(app: Hono<AppEnv>) {
   app.get('/stats/export.csv', async c => {
     const r = needOwner(c);
     if (r instanceof Response) return r;
-    const csv = await exportCsv(c.env, parseBound(c.req.query('from'), false), parseBound(c.req.query('to'), true));
+    const nightId = c.req.query('night');
+    const csv = nightId
+      ? await exportCsv(c.env, null, null, nightId)
+      : await exportCsv(c.env, parseBound(c.req.query('from'), false), parseBound(c.req.query('to'), true));
     return c.body(csv, 200, {
       'Content-Type': 'text/csv; charset=utf-8',
       'Content-Disposition': `attachment; filename="streeters-drinks-${new Date().toISOString().slice(0, 10)}.csv"`,
@@ -612,20 +642,41 @@ async function saveToBa(c: C, item: ItemRow) {
          OR (ba_cocktail_slug LIKE 'pending:%' AND CAST(substr(ba_cocktail_slug, 9) AS INTEGER) < ?))`,
     ).bind(`pending:${Date.now()}`, item.id, Date.now() - BA_CLAIM_TTL_MS).run();
     if ((claim.meta?.changes ?? 0) !== 1) return fail(c, 409, 'save_in_progress', 'Already being saved, try again in a moment');
+    const release = () => env.DB.prepare('UPDATE items SET ba_cocktail_slug = NULL WHERE id = ?').bind(item.id).run();
+    let draft: ReturnType<typeof draftCocktail>;
     try {
       const tab = await getTab(env, item.tab_id);
       const messages = (await messagesFor(env, [item.id])).get(item.id) ?? [];
-      slug = await createDraft(env, draftCocktail(item, messages, tab?.name ?? 'a guest'));
+      draft = draftCocktail(item, messages, tab?.name ?? 'a guest');
     } catch (err) {
-      await env.DB.prepare('UPDATE items SET ba_cocktail_slug = NULL WHERE id = ?').bind(item.id).run();
-      if (err instanceof BaWriteError) return fail(c, err.status, err.code, err.message);
+      await release();
       throw err;
+    }
+    // Taking over an expired claim: the earlier attempt may have created the cocktail after all.
+    let found = item.ba_cocktail_slug?.startsWith('pending:') ? await findDraftByName(env, draft.name) : null;
+    if (!found) {
+      try {
+        slug = await createDraft(env, draft);
+      } catch (err) {
+        if (!(err instanceof BaWriteError)) { await release(); throw err; }
+        if (!err.ambiguous) { await release(); return fail(c, err.status, err.code, err.message); }
+        // The POST may or may not have gone through: look for it before giving up. If it is not
+        // there (yet), keep the claim so it expires in BA_CLAIM_TTL_MS instead of allowing a duplicate now.
+        found = await findDraftByName(env, draft.name);
+        if (!found) return fail(c, err.status, err.code, `${err.message}. It may still have been saved; try again in a couple of minutes.`);
+      }
+    }
+    if (found) {
+      await updateItemFields(env, item.id, { ba_cocktail_id: found.id, ba_cocktail_slug: found.slug });
+      const adopted = (await getItem(env, item.id))!;
+      defer(c, itemEvent(env, adopted));
+      return ok(c, { item: await itemView(env, adopted) });
     }
     await env.DB.prepare('UPDATE items SET ba_cocktail_slug = ? WHERE id = ?').bind(slug, item.id).run();
   }
-  const id = await draftId(env, slug);
+  const id = await draftId(env, slug!);
   if (!id) return fail(c, 502, 'ba_partial', `Saved in Bar Assistant as "${slug}" but could not read its id yet. Try again to finish.`);
-  await updateItemFields(env, item.id, { ba_cocktail_id: id, ba_cocktail_slug: slug });
+  await updateItemFields(env, item.id, { ba_cocktail_id: id, ba_cocktail_slug: slug! });
   const updated = (await getItem(env, item.id))!;
   defer(c, itemEvent(env, updated));
   return ok(c, { item: await itemView(env, updated) });

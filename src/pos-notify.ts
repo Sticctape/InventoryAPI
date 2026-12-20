@@ -62,7 +62,8 @@ export async function ntfyRound(env: Env, round: Round): Promise<void> {
   }
 }
 
-export const ITEM_PUSH_STATUSES = ['ready', 'declined', 'needs_reply'];
+export const ITEM_PUSH_STATUSES = ['ready', 'declined', 'needs_reply', 'cancelled'];
+export const BAR_CLOSED_PUSH = "Bar closed - sorry, that one didn't get made";
 
 export function drinkName(i: Pick<ItemRow | Item, 'made_name' | 'cocktail_name' | 'type'>): string {
   return i.made_name || (i.type === 'custom' ? 'Your custom drink' : i.cocktail_name);
@@ -75,6 +76,9 @@ export function itemPushPayload(item: ItemRow, question: string | null) {
     ready: { title: 'Your drink is ready', body: `${name} is ready at the bar` },
     declined: { title: 'Drink declined', body: `${name}${item.status_reason ? `: ${item.status_reason}` : ' could not be made'}` },
     needs_reply: { title: 'The bartender has a question', body: question ?? `About your ${name}` },
+    cancelled: item.status_reason === 'Bar closed'
+      ? { title: `${name} was cancelled`, body: BAR_CLOSED_PUSH }
+      : { title: 'Drink cancelled', body: `${name}${item.status_reason ? `: ${item.status_reason}` : ' was cancelled by the bar'}` },
   };
   const text = byStatus[item.status] ?? { title: 'Drink update', body: name };
   return {
@@ -93,18 +97,44 @@ export function itemPushPayload(item: ItemRow, question: string | null) {
   };
 }
 
+// Live subscriptions bound to a tab. Banned tabs get no pushes.
+async function tabSubscriptions(env: Env, tabId: string) {
+  return (await env.DB.prepare(
+    `SELECT s.endpoint, s.p256dh, s.auth FROM push_subscriptions s JOIN tabs t ON t.id = s.tab_id
+     WHERE s.tab_id = ? AND s.expires_at > ? AND t.banned = 0`,
+  ).bind(tabId, Math.floor(Date.now() / 1000)).all<PushTarget>()).results;
+}
+
 // Pushes an item's new status to every live subscription bound to its tab.
 export async function pushItemStatus(env: Env, item: ItemRow, question: string | null = null): Promise<void> {
   const keys = vapidKeys(env);
   if (!keys || !ITEM_PUSH_STATUSES.includes(item.status)) return;
-  const now = Math.floor(Date.now() / 1000);
-  const subs = (await env.DB.prepare(
-    'SELECT endpoint, p256dh, auth FROM push_subscriptions WHERE tab_id = ? AND expires_at > ?',
-  ).bind(item.tab_id, now).all<PushTarget>()).results;
-  const payload = itemPushPayload(item, question);
+  await sendToTab(env, keys, item.tab_id, itemPushPayload(item, question), item.id);
+}
+
+// Closing the bar cancelled these items: one push per tab (the newest item), not one per drink.
+export async function pushBarClosed(env: Env, items: { id: string; tab_id: string }[]): Promise<void> {
+  const keys = vapidKeys(env);
+  if (!keys || !items.length) return;
+  const byTab = new Map<string, string[]>();
+  for (const i of items) byTab.set(i.tab_id, [...(byTab.get(i.tab_id) ?? []), i.id]);
+  await Promise.all([...byTab].slice(0, 200).map(async ([tabId, ids]) => {
+    const item = await env.DB.prepare('SELECT * FROM items WHERE id = ?').bind(ids[ids.length - 1]).first<ItemRow>();
+    if (!item || item.status !== 'cancelled') return;
+    const payload = itemPushPayload(item, null);
+    if (ids.length > 1) {
+      payload.title = `${ids.length} drinks were cancelled`;
+      payload.body = "Bar closed - sorry, those didn't get made";
+    }
+    await sendToTab(env, keys, tabId, payload, `closed-${tabId}`);
+  }));
+}
+
+async function sendToTab(env: Env, keys: NonNullable<ReturnType<typeof vapidKeys>>, tabId: string, payload: object, topic: string) {
+  const subs = await tabSubscriptions(env, tabId);
   await Promise.all(subs.map(async sub => {
     try {
-      const r = await sendPush(sub, payload, keys, { ttl: 1800, urgency: 'high', topic: item.id });
+      const r = await sendPush(sub, payload, keys, { ttl: 1800, urgency: 'high', topic });
       if (r.status === 404 || r.status === 410) {
         await env.DB.prepare('DELETE FROM push_subscriptions WHERE endpoint = ?').bind(sub.endpoint).run();
       } else if (!r.ok) {

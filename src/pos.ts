@@ -208,7 +208,7 @@ export async function closeNight(env: Env, mode: 'cancel' | 'complete', by: Acto
   const reason = mode === 'cancel' ? 'Bar closed' : 'bar_closed';
   const where = `night_id IN (${OPEN_NIGHTS}) AND status IN ${OPEN_SQL}`;
   const res = await env.DB.batch([
-    env.DB.prepare(`SELECT id, round_id FROM items WHERE ${where}`),
+    env.DB.prepare(`SELECT id, round_id, tab_id FROM items WHERE ${where}`),
     env.DB.prepare(
       `INSERT INTO item_events (item_id, from_status, to_status, by_role, reason, at) SELECT id, status, ?, ?, ?, ? FROM items WHERE ${where}`,
     ).bind(to, by, reason, at),
@@ -218,8 +218,8 @@ export async function closeNight(env: Env, mode: 'cancel' | 'complete', by: Acto
     ).bind(to, reason, at, at, to, at),
     env.DB.prepare('UPDATE bar_sessions SET closed_at = ?, closed_reason = ? WHERE closed_at IS NULL').bind(at, closedReason),
   ]);
-  const changed = (res[0]?.results ?? []) as { id: string; round_id: string }[];
-  return { affected: changed.length, roundIds: [...new Set(changed.map(r => r.round_id))] };
+  const changed = (res[0]?.results ?? []) as { id: string; round_id: string; tab_id: string }[];
+  return { affected: changed.length, mode, items: changed, roundIds: [...new Set(changed.map(r => r.round_id))] };
 }
 
 // ---------------------------------------------------------------------------
@@ -328,6 +328,8 @@ export async function roundView(env: Env, id: string): Promise<Round | null> {
 }
 
 const HAS_OPEN = `EXISTS (SELECT 1 FROM items i WHERE i.round_id = r.id AND i.status IN ${OPEN_SQL})`;
+// A guest's "on the way" round: still has an open item and belongs to the night that is open now.
+const IS_LIVE = `(${HAS_OPEN} AND r.night_id IN (${OPEN_NIGHTS}))`;
 
 // Staff queue: open rounds (priority first, then oldest) and the last finished rounds of the night.
 export async function queueRounds(env: Env, nightId: string) {
@@ -341,18 +343,19 @@ export async function queueRounds(env: Env, nightId: string) {
   return { open: await hydrateRounds(env, open), done: await hydrateRounds(env, done) };
 }
 
-// A guest's rounds: open ones (oldest first) and finished ones grouped by night (newest first).
+// A guest's rounds: live ones (open item, current open night; oldest first) and everything else
+// grouped by night (newest first).
 export async function roundsForTab(env: Env, tabId: string) {
   const open = (await env.DB.prepare(
-    `SELECT r.* FROM rounds r WHERE r.tab_id = ? AND ${HAS_OPEN} ORDER BY r.created_at ASC`,
+    `SELECT r.* FROM rounds r WHERE r.tab_id = ? AND ${IS_LIVE} ORDER BY r.created_at ASC`,
   ).bind(tabId).all<RoundRow>()).results;
   const nights = (await env.DB.prepare(
     `SELECT b.id AS night_id, b.opened_at FROM bar_sessions b
-     WHERE b.id IN (SELECT r.night_id FROM rounds r WHERE r.tab_id = ? AND NOT ${HAS_OPEN})
+     WHERE b.id IN (SELECT r.night_id FROM rounds r WHERE r.tab_id = ? AND NOT ${IS_LIVE})
      ORDER BY b.opened_at DESC LIMIT ?`,
   ).bind(tabId, HISTORY_NIGHTS).all<{ night_id: string; opened_at: string }>()).results;
   const done = await inChunks(nights.map(n => n.night_id), async (chunk, marks) => (await env.DB.prepare(
-    `SELECT r.* FROM rounds r WHERE r.tab_id = ? AND r.night_id IN (${marks}) AND NOT ${HAS_OPEN} ORDER BY r.created_at DESC`,
+    `SELECT r.* FROM rounds r WHERE r.tab_id = ? AND r.night_id IN (${marks}) AND NOT ${IS_LIVE} ORDER BY r.created_at DESC`,
   ).bind(tabId, ...chunk).all<RoundRow>()).results);
   const hydrated = await hydrateRounds(env, done);
   return {
@@ -470,14 +473,18 @@ export type TransitionError = 'bad_transition' | 'undo_expired' | 'night_closed'
 export async function staffTransitionError(env: Env, item: ItemRow, to: ItemStatus): Promise<TransitionError | null> {
   if (!STAFF_TRANSITIONS[item.status]?.includes(to)) return 'bad_transition';
   const age = Date.now() - Date.parse(item.status_at);
+  const nightClosed = async () => {
+    const night = await env.DB.prepare('SELECT closed_at FROM bar_sessions WHERE id = ?').bind(item.night_id).first<{ closed_at: string | null }>();
+    return !night || !!night.closed_at;
+  };
   if (item.status === 'completed' && to === 'ready') {
     const since = Date.now() - Date.parse(item.completed_at ?? item.status_at);
     if (since > UNDO_WINDOW_MS) return 'undo_expired';
+    if (await nightClosed()) return 'night_closed';
   }
   if ((item.status === 'declined' || item.status === 'cancelled') && to === 'received') {
     if (age > UNDO_WINDOW_MS) return 'undo_expired';
-    const night = await env.DB.prepare('SELECT closed_at FROM bar_sessions WHERE id = ?').bind(item.night_id).first<{ closed_at: string | null }>();
-    if (!night || night.closed_at) return 'night_closed';
+    if (await nightClosed()) return 'night_closed';
   }
   return null;
 }
@@ -585,14 +592,16 @@ export async function autoCompleteReady(env: Env) {
 }
 
 // A night is idle when it was opened 4+ h ago and nothing happened since: no round, no item status
-// change, no open/pause/86 action. Idle nights are closed and leftovers cancelled ("Bar closed").
+// change, no open/pause/86 action, and no legacy order created or updated (the deployed site still
+// orders through /orders). Idle nights are closed and leftovers cancelled ("Bar closed").
 export async function isIdle(env: Env, night: NightRow): Promise<boolean> {
   const cutoff = isoAgo(AUTO_CLOSE_IDLE_MS);
   if (night.opened_at > cutoff) return false;
   if (night.last_activity_at && night.last_activity_at > cutoff) return false;
   const busy = await env.DB.prepare(
     `SELECT EXISTS (SELECT 1 FROM rounds WHERE night_id = ?1 AND created_at > ?2)
-         OR EXISTS (SELECT 1 FROM items WHERE night_id = ?1 AND status_at > ?2) AS busy`,
+         OR EXISTS (SELECT 1 FROM items WHERE night_id = ?1 AND status_at > ?2)
+         OR EXISTS (SELECT 1 FROM orders WHERE bar_session_id = ?1 AND (created_at > ?2 OR updated_at > ?2)) AS busy`,
   ).bind(night.id, cutoff).first<{ busy: number }>();
   return !busy?.busy;
 }
