@@ -162,9 +162,6 @@ export function registerCreatorRoutes(app: Hono<AppEnv>) {
   app.post('/creator/creations', async c => {
     const who = await requester(c);
     if (who instanceof Response) return who;
-    if (who.role !== 'owner' && await limited(c.env.CREATOR_LIMITER, `creator:${ip(c)}`)) {
-      return fail(c, 429, 'rate_limited', 'Too many requests, try again in a minute');
-    }
     const body = await jsonBody<{ brief?: unknown; mode?: unknown; provider?: unknown; kind?: unknown }>(c);
     const kind = body?.kind === 'find' ? 'find' : 'create';
     const brief = cleanText(body?.brief, BRIEF_MAX + 1);
@@ -173,6 +170,14 @@ export function registerCreatorRoutes(app: Hono<AppEnv>) {
     let mode = body?.mode === 'dream' ? 'dream' : 'shelf';
     const provider = typeof body?.provider === 'string' && PROVIDERS.includes(body.provider) ? body.provider : 'default';
     if (provider !== 'default' && who.role !== 'owner') return fail(c, 403, 'forbidden', 'Only the owner can pick the model');
+    // Limits come after validation so a typo doesn't burn a try. Per person first (a party shares one home IP,
+    // so one guest spamming must not lock everyone else out), then a looser per-IP ceiling.
+    if (who.role !== 'owner') {
+      if (await limited(c.env.CREATOR_LIMITER, `creator:${who.id}`)
+        || await limited(c.env.CREATOR_IP_LIMITER, `creator-ip:${ip(c)}`)) {
+        return fail(c, 429, 'rate_limited', 'Too many requests, try again in a minute');
+      }
+    }
 
     let shelf: string[] | null = null;
     let note: string | null = null;

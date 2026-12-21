@@ -171,6 +171,24 @@ describe('creator', () => {
     expect((await json('POST', `/creator/creations/${CID}/review`, { action: 'delete' }, { token: owner })).status).toBe(400);
   });
 
+  it('rate limits per requester after validation, so typos and one spammer do not lock out the party', async () => {
+    const { guest, key } = await guestTab();
+    const keys: string[] = [];
+    const limiter = (allow: boolean) => ({ limit: async ({ key: k }: { key: string }) => { keys.push(k); return { success: allow }; } }) as unknown as RateLimit;
+    env.CREATOR_LIMITER = limiter(true);
+    env.CREATOR_IP_LIMITER = limiter(true);
+    expect((await json('POST', '/creator/creations', { brief: 'gin' }, { token: guest, tab: key })).status).toBe(400);
+    expect((await json('POST', '/creator/creations', { brief: 'a nice gin sour', provider: 'anthropic' }, { token: guest, tab: key })).status).toBe(403);
+    expect(keys).toEqual([]);
+    expect((await json('POST', '/creator/creations', { brief: 'a nice gin sour' }, { token: guest, tab: key })).status).toBe(202);
+    expect(keys[0]).toMatch(/^creator:tab:/);
+    expect(keys[1]).toMatch(/^creator-ip:/);
+    env.CREATOR_LIMITER = limiter(false);
+    const r = await json('POST', '/creator/creations', { brief: 'a nice gin sour' }, { token: guest, tab: key });
+    expect(r.status).toBe(429);
+    expect(r.body.code).toBe('rate_limited');
+  });
+
   it('maps creator failures to friendly errors', async () => {
     const { guest, key } = await guestTab();
     creatorMode = 'limit';

@@ -91,6 +91,12 @@ name = "CREATOR_LIMITER"
 namespace_id = "2007"
 simple = { limit = 4, period = 60 }
 
+# Creator per IP: the per-requester limit above is the real guard; this caps one IP that keeps opening new tabs.
+[[ratelimits]]
+name = "CREATOR_IP_LIMITER"
+namespace_id = "2008"
+simple = { limit = 20, period = 60 }
+
 [[durable_objects.bindings]]
 name = "QUEUE_HUB"
 class_name = "QueueHub"
