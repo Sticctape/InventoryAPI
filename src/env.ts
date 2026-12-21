@@ -46,7 +46,8 @@ export interface Env {
   CREATOR_TOKEN?: string;                // shared secret, sent as X-Creator-Token
   CREATOR_ACCESS_CLIENT_ID?: string;     // Cloudflare Access service token for the creator hostname
   CREATOR_ACCESS_CLIENT_SECRET?: string;
-  CREATOR_LIMITER?: RateLimit;           // POST /creator/creations per IP
+  CREATOR_LIMITER?: RateLimit;           // POST /creator/creations per requester (tab or login)
+  CREATOR_IP_LIMITER?: RateLimit;        // POST /creator/creations per IP (whole party behind one home IP)
 
   // Web Push to guests (push endpoints return 503 when these are unset).
   VAPID_PUBLIC_KEY?: string;      // base64url, 65-byte uncompressed P-256 point
