@@ -287,6 +287,10 @@ a book recipe and cites the parent. This Worker is its only client.
 | `POST /creator/creations/:id/review` `{action: approve\|reject\|pending, note?, edits?}` | owner | edits may override name, description, why_it_works, method, glass, garnish, ingredients |
 | `GET /creator/spend` | owner | paid-model spend vs caps |
 
+`kind: "find"` on `POST /creator/creations` finds 1-3 existing book cocktails instead: the poll then returns
+`found: [{name, citation, book, page, ingredients, method, glass, garnish, why}]` (the book's spec, never changed
+by the model) and `note`. Finds never reach the review board or gallery and have their own daily limit (3x).
+
 Daily limits per requester (guest 3, friend 10, staff 20, owner unlimited) and the queue cap live in the
 creator service; `CREATOR_LIMITER` adds 4 starts per minute per IP here. All routes return 503 when the creator
 isn't configured.
