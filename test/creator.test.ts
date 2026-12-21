@@ -37,13 +37,19 @@ const RESULT = {
   notes_cited: [{ citation: 'Cocktail Codex, p. 40', note: 'BOOK SUMMARY TEXT' }], abv: 12.8,
   cost_usd: 0, model: 'Qwen4', warnings: [],
 };
+const FIND_ITEM = { id: CID, kind: 'find', status: 'done', review_status: 'pending', brief: 'boozy but fruity', mode: 'dream',
+  created_at: '2026-12-21T02:00:00Z', progress: [{ at: 1, step: 'Done' }], error: null,
+  result: { kind: 'find', note: null, cost_usd: 0, picks: [{ recipe_id: 7, name: 'Jungle Bird', book: 'Smuggler\'s Cove', page: 'ch: Jungle Bird',
+    citation: 'Smuggler\'s Cove, section "Jungle Bird"', family: 'tiki', ingredients: [{ amount: '1.5', unit: 'oz', item: 'blackstrap rum' }],
+    method: 'Shake and strain.', glass: 'Rocks', garnish: 'Pineapple', why: 'Rich and fruity.' }] } };
+let findMode = false;
 const ITEM = { id: CID, status: 'done', review_status: 'approved', brief: 'guest text', mode: 'shelf', requester_name: 'Mike',
   created_at: '2026-12-20T22:00:00Z', progress: [{ at: 1, step: 'Done' }], error: null, result: RESULT };
 
 beforeEach(async () => {
   env = makeEnv({ CREATOR_URL: CR, CREATOR_TOKEN: 'ct', CREATOR_ACCESS_CLIENT_ID: 'cid', CREATOR_ACCESS_CLIENT_SECRET: 'csec' });
   const ba = mockBa();
-  pending = []; creatorCalls = []; creatorMode = 'ok'; shelfCalls = 0;
+  pending = []; creatorCalls = []; creatorMode = 'ok'; shelfCalls = 0; findMode = false;
   vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input instanceof Request ? input.url : input);
     if (url.startsWith(CR)) {
@@ -56,7 +62,7 @@ beforeEach(async () => {
         if (creatorMode === 'limit') return Response.json({ detail: 'daily limit of 3 creations reached' }, { status: 429 });
         return Response.json({ id: CID, status: 'queued', queue_position: 1 }, { status: 202 });
       }
-      if (path.startsWith(`/v1/creations/${CID}`) && !path.endsWith('/review')) return Response.json(ITEM);
+      if (path.startsWith(`/v1/creations/${CID}`) && !path.endsWith('/review')) return Response.json(findMode ? FIND_ITEM : ITEM);
       if (path.startsWith('/v1/creations?')) return Response.json({ items: [ITEM] });
       if (path.startsWith('/v1/gallery')) return Response.json({ items: [ITEM] });
       if (path.endsWith('/review')) return Response.json({ ...ITEM, review_status: 'approved' });
@@ -177,6 +183,21 @@ describe('creator', () => {
     const bad = await json('GET', '/creator/gallery');
     expect(bad.status).toBe(502);
     expect(bad.body.error).toBe('The cocktail creator had a problem');
+  });
+
+  it('find: passes kind through and returns the book spec unchanged', async () => {
+    const { guest, key } = await guestTab();
+    const r = await json('POST', '/creator/creations', { brief: 'boozy but fruity', kind: 'find', mode: 'dream' }, { token: guest, tab: key });
+    expect(r.status).toBe(202);
+    expect(r.body.kind).toBe('find');
+    expect(creatorCalls.find(x => x.method === 'POST')!.body.kind).toBe('find');
+    findMode = true;
+    const got = await json('GET', `/creator/creations/${CID}`, undefined, { token: guest, tab: key });
+    expect(got.body.kind).toBe('find');
+    expect(got.body.drink).toBeNull();
+    expect(got.body.found[0]).toEqual({ name: 'Jungle Bird', citation: 'Smuggler\'s Cove, section "Jungle Bird"', book: "Smuggler's Cove",
+      page: 'ch: Jungle Bird', ingredients: [{ amount: '1.5', unit: 'oz', item: 'blackstrap rum' }], method: 'Shake and strain.',
+      glass: 'Rocks', garnish: 'Pineapple', why: 'Rich and fruity.' });
   });
 
   it('cleanEdits and publicCreation helpers', () => {

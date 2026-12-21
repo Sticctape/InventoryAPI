@@ -119,14 +119,26 @@ export function specCreation(item: any) {
   };
 }
 
+/** A Find result: the book's own spec (never changed by the model) plus a one-line reason. */
+export function foundView(p: any) {
+  return {
+    name: p.name, citation: p.citation, book: p.book, page: p.page,
+    ingredients: p.ingredients ?? [], method: p.method ?? '', glass: p.glass ?? '', garnish: p.garnish ?? '', why: p.why ?? '',
+  };
+}
+
 /** A requester's view of their own creation while it runs and after. */
 function mineView(item: any) {
+  const done = item.status === 'done' && item.result;
+  const isFind = item.kind === 'find';
   return {
-    id: item.id, status: item.status, review_status: item.review_status, brief: item.brief, mode: item.mode,
+    id: item.id, kind: isFind ? 'find' : 'create', status: item.status, review_status: item.review_status, brief: item.brief, mode: item.mode,
     created_at: item.created_at, queue_position: item.queue_position ?? null,
     progress: (item.progress ?? []).map((p: any) => p.step),
     error: item.status === 'failed' ? 'The creator could not finish this one. Try rewording it.' : null,
-    drink: item.status === 'done' && item.result ? specCreation(item) : null,
+    drink: done && !isFind ? specCreation(item) : null,
+    found: done && isFind ? (item.result.picks ?? []).map(foundView) : null,
+    note: done && isFind ? item.result.note ?? null : null,
   };
 }
 
@@ -153,7 +165,8 @@ export function registerCreatorRoutes(app: Hono<AppEnv>) {
     if (who.role !== 'owner' && await limited(c.env.CREATOR_LIMITER, `creator:${ip(c)}`)) {
       return fail(c, 429, 'rate_limited', 'Too many requests, try again in a minute');
     }
-    const body = await jsonBody<{ brief?: unknown; mode?: unknown; provider?: unknown }>(c);
+    const body = await jsonBody<{ brief?: unknown; mode?: unknown; provider?: unknown; kind?: unknown }>(c);
+    const kind = body?.kind === 'find' ? 'find' : 'create';
     const brief = cleanText(body?.brief, BRIEF_MAX + 1);
     if (brief.length < BRIEF_MIN) return fail(c, 400, 'brief_short', 'Tell us a bit more about the drink you want');
     if (brief.length > BRIEF_MAX) return fail(c, 400, 'brief_long', `Keep it under ${BRIEF_MAX} characters`);
@@ -170,10 +183,10 @@ export function registerCreatorRoutes(app: Hono<AppEnv>) {
     try {
       const out = await creatorFetch(c.env, '/v1/creations', {
         method: 'POST',
-        body: { brief, mode, shelf, provider, requester: { id: who.id, name: cleanText(who.name, 60), role: CREATOR_ROLE[who.role] } },
+        body: { brief, mode, shelf, provider, kind, requester: { id: who.id, name: cleanText(who.name, 60), role: CREATOR_ROLE[who.role] } },
       });
       await c.env.CACHE.put(ownerKey(out.id), who.id, { expirationTtl: OWNER_KEY_TTL });
-      return c.json({ id: out.id, status: out.status, queue_position: out.queue_position, mode, note }, 202);
+      return c.json({ id: out.id, kind, status: out.status, queue_position: out.queue_position, mode, note }, 202);
     } catch (err) {
       return guard(c, err);
     }
