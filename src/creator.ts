@@ -4,6 +4,7 @@
 // their own creations, gives the owner the approval board, and trims the public gallery.
 import type { Context, Hono } from 'hono';
 import { baGet } from './ba';
+import { CreatorError, creatorConfigured, creatorFetch } from './creator-client';
 import type { AppEnv, Env, Role } from './env';
 import { ip, jsonBody, limited, role } from './http';
 import { fail, tabFromHeader } from './pos-routes';
@@ -23,46 +24,6 @@ const PROVIDERS = ['default', 'local', 'anthropic', 'openai', 'google'];
 const CREATOR_ROLE: Record<Role, 'guest' | 'friend' | 'staff' | 'owner'> = {
   customer: 'guest', friend: 'friend', staff: 'staff', owner: 'owner',
 };
-
-export function creatorConfigured(env: Env) {
-  return Boolean(env.CREATOR_URL && env.CREATOR_TOKEN);
-}
-
-export class CreatorError extends Error {
-  constructor(public status: number, public detail: string) { super(detail); }
-}
-
-/** Call the creator service. Errors come back as CreatorError with the service's own status. */
-export async function creatorFetch<T = any>(env: Env, path: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
-  const headers: Record<string, string> = { 'X-Creator-Token': env.CREATOR_TOKEN ?? '', Accept: 'application/json' };
-  if (env.CREATOR_ACCESS_CLIENT_ID && env.CREATOR_ACCESS_CLIENT_SECRET) {
-    headers['CF-Access-Client-Id'] = env.CREATOR_ACCESS_CLIENT_ID;
-    headers['CF-Access-Client-Secret'] = env.CREATOR_ACCESS_CLIENT_SECRET;
-  }
-  if (init.body !== undefined) headers['Content-Type'] = 'application/json';
-  let resp: Response;
-  try {
-    resp = await fetch(`${(env.CREATOR_URL ?? '').replace(/\/$/, '')}${path}`, {
-      method: init.method ?? 'GET', headers, body: init.body === undefined ? undefined : JSON.stringify(init.body),
-      redirect: 'manual',                            // an Access login redirect means our service token is wrong
-    });
-  } catch {
-    throw new CreatorError(503, 'The cocktail creator is offline right now');
-  }
-  const text = await resp.text();
-  let body: any = null;
-  try { body = text ? JSON.parse(text) : null; } catch { body = null; }
-  if (!resp.ok) {
-    if (resp.status >= 300 && resp.status < 400) throw new CreatorError(502, 'Creator access misconfigured');
-    if (resp.status === 401 || resp.status === 403) {
-      console.error('Creator auth failed', resp.status);
-      throw new CreatorError(502, 'Creator access misconfigured');
-    }
-    const detail = typeof body?.detail === 'string' ? body.detail : `Creator error (${resp.status})`;
-    throw new CreatorError(resp.status >= 500 ? (resp.status === 503 ? 503 : 502) : resp.status, detail);
-  }
-  return body as T;
-}
 
 /** In-stock ingredient names from Bar Assistant (bar shelf), cached for 10 minutes. */
 export async function shelfList(env: Env): Promise<string[]> {

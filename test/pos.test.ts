@@ -653,7 +653,7 @@ describe('cron', () => {
     expect((await runPosCron(env)).auto_closed).toBe(false);
     vi.setSystemTime(Date.now() + 2.1 * 3600_000);
     const r = await runScheduled(POS_CRON, env);
-    expect(r).toEqual({ pos: { auto_completed: 0, auto_closed: true, cancelled_at_close: 1 } });
+    expect(r).toEqual({ pos: { auto_completed: 0, auto_closed: true, cancelled_at_close: 1 }, alerts_resent: 0 });
     expect(raw().prepare('SELECT closed_reason FROM bar_sessions').get()).toEqual({ closed_reason: 'auto' });
     expect(raw().prepare('SELECT status, status_reason FROM items').get()).toEqual({ status: 'cancelled', status_reason: 'Bar closed' });
   });

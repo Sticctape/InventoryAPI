@@ -1,6 +1,7 @@
 // Side effects of queue changes: realtime broadcast, ntfy alert, Web Push.
 // Everything here is fire-and-forget: callers hand the promise to waitUntil and a failure
 // is logged, never surfaced to the guest or bartender.
+import { sendOwnerAlert } from './alerts';
 import type { Env } from './env';
 import { type OrderRow, publicOrder } from './orders';
 import { type PushTarget, type VapidKeys, sendPush } from './webpush';
@@ -43,22 +44,8 @@ export function ntfyMessage(order: OrderRow): string {
   return `${order.guest_name}: ${order.qty}x ${order.cocktail_name}${order.notes ? ` - ${order.notes}` : ''}`;
 }
 
-export async function ntfyNewOrder(env: Env, order: OrderRow): Promise<void> {
-  if (!env.NTFY_URL) return;
-  const headers: Record<string, string> = {
-    Title: 'New order',
-    Priority: 'high',
-    Tags: 'cocktail',
-    'Content-Type': 'text/plain; charset=utf-8',
-  };
-  if (env.NTFY_TOKEN) headers.Authorization = `Bearer ${env.NTFY_TOKEN}`;
-  try {
-    const r = await fetch(env.NTFY_URL, { method: 'POST', headers, body: ntfyMessage(order) });
-    if (!r.ok) console.error('ntfy failed', r.status);
-  } catch (err) {
-    console.error('ntfy failed', err);
-  }
-}
+export const ntfyNewOrder = (env: Env, order: OrderRow) =>
+  sendOwnerAlert(env, { title: 'New order', message: ntfyMessage(order), priority: 'high', tags: 'cocktail' });
 
 export function vapidKeys(env: Env): VapidKeys | null {
   if (!env.VAPID_PUBLIC_KEY || !env.VAPID_PRIVATE_KEY || !env.VAPID_SUBJECT) return null;
