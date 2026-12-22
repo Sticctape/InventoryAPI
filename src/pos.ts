@@ -5,6 +5,7 @@
 // writes second changes nothing and is told so (stale / in_progress), so concurrent taps are safe.
 import type { Env, Role } from './env';
 import { newId } from './orders';
+import { type PartyInfo, livePartyInfo } from './parties';
 import { PIN_IP_WINDOW_MS, PIN_LOCK_WINDOW_MS, type TabRow, drinksTonight } from './tabs';
 
 export type ItemStatus = 'received' | 'making' | 'needs_reply' | 'ready' | 'completed' | 'declined' | 'cancelled';
@@ -145,6 +146,7 @@ export interface BarState {
   paused: boolean;
   pause_message: string | null;
   eighty_six: string[];
+  party: PartyInfo | null; // the party whose menu is tonight's menu
 }
 
 // ---------------------------------------------------------------------------
@@ -162,7 +164,8 @@ export async function eightySix(env: Env, nightId: string): Promise<string[]> {
 
 export async function barState(env: Env, night?: NightRow | null): Promise<BarState> {
   const n = night === undefined ? await currentNight(env) : night;
-  if (!n) return { open: false, night_id: null, opened_at: null, paused: false, pause_message: null, eighty_six: [] };
+  const party = await livePartyInfo(env);
+  if (!n) return { open: false, night_id: null, opened_at: null, paused: false, pause_message: null, eighty_six: [], party };
   return {
     open: true,
     night_id: n.id,
@@ -170,6 +173,7 @@ export async function barState(env: Env, night?: NightRow | null): Promise<BarSt
     paused: !!n.paused,
     pause_message: n.paused ? n.pause_message : null,
     eighty_six: await eightySix(env, n.id),
+    party,
   };
 }
 

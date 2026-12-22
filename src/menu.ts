@@ -1,6 +1,7 @@
 // Tonight's menu from Bar Assistant, shared by GET /menu, round validation and receipts.
 import { baGet, barCocktail, barCocktailsByIds } from './ba';
 import type { Env, Role } from './env';
+import { type PartyInfo, liveParty, partyMenu } from './parties';
 import { type Cocktail, fromBa, viewFor } from './views';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -18,6 +19,7 @@ export interface MenuItem {
 
 export interface Menu {
   updated_at: string | null;
+  party: PartyInfo | null; // set when this is a party menu
   categories: { name: string; items: MenuItem[] }[];
 }
 
@@ -26,9 +28,24 @@ export async function cocktail(env: Env, idOrSlug: string): Promise<Cocktail> {
   return fromBa(await barCocktail(env, idOrSlug));
 }
 
-// Tonight's menu: Bar Assistant's menu (enabled categories only; inventory-aware items
-// that are out of stock are hidden), each cocktail enriched with its recipe and filtered by role.
+// Tonight's menu: the live party's menu if there is one, else Bar Assistant's.
 export async function menu(env: Env, who: Role | null): Promise<Menu> {
+  const party = await liveParty(env);
+  return party ? partyMenu(env, party, who) : barMenu(env, who);
+}
+
+// Flags drinks that are out tonight. They stay listed so the UI can grey them out.
+export function markEightySix(m: Menu, slugs: string[]): Menu {
+  const out = new Set(slugs);
+  for (const cat of m.categories) {
+    for (const item of cat.items) if (item.type === 'cocktail') item.eighty_six = !!item.slug && out.has(item.slug);
+  }
+  return m;
+}
+
+// The regular menu: Bar Assistant's (enabled categories only; inventory-aware items
+// that are out of stock are hidden), each cocktail enriched with its recipe and filtered by role.
+async function barMenu(env: Env, who: Role | null): Promise<Menu> {
   const raw = await baGet<any>(env, `/menu?bar_id=${encodeURIComponent(env.BA_BAR)}`, { snapshot: true });
   const m = raw.data ?? raw;
   const cats = (m.categories ?? [])
@@ -65,7 +82,7 @@ export async function menu(env: Env, who: Role | null): Promise<Menu> {
       return { ...base, slug: full.slug, cocktail: viewFor(full, who) };
     }),
   }));
-  return { updated_at: m.updated_at ?? null, categories: categories.filter((cat: any) => cat.items.length) };
+  return { updated_at: m.updated_at ?? null, party: null, categories: categories.filter((cat: any) => cat.items.length) };
 }
 
 
