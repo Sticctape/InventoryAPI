@@ -36,7 +36,7 @@ Bump `<ROLE>_TOKEN_VERSION` to sign out everyone with that role.
 | GET | `/bar` | public | name, description, image, `open` |
 | GET | `/menu` | public | tonight's BA menu, each cocktail filtered by role |
 | GET | `/cocktails` | public | `q`, `ingredient`, `tag`/`glass`/`method`/`collection` (numeric ids), `in_stock`, `sort`, `page`; 24 per page |
-| GET | `/cocktails/:slug` | public | filtered by role |
+| GET | `/cocktails/:slug` | public | filtered by role; spec roles also get `dilution_percentage` from the BA method (batch calculator) |
 | POST | `/bar/open`, `/bar/close` | staff, owner | ordering only works while open |
 | POST | `/orders` | customer+ | `{ name, cocktail: slug, qty?, notes? }`; tonight's menu only; 3 open per guest |
 | GET | `/orders/mine` | customer+ | this phone's orders |

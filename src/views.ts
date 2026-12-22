@@ -26,6 +26,7 @@ export interface Cocktail {
   garnish?: string | null;
   glass?: string | null;
   method?: string | null;
+  dilution_percentage?: number | null; // water the method adds, as % of the drink's volume (batch calculator)
   abv?: number | null;
   year?: number | null;
   author?: string | null;
@@ -33,6 +34,12 @@ export interface Cocktail {
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 const nameOf = (x: any): string | null => (x == null ? null : typeof x === 'string' ? x : x.name ?? null);
+
+// Bar Assistant stores dilution on the method. Anything that is not a sane percentage becomes null.
+const dilutionOf = (method: any): number | null => {
+  const n = method?.dilution_percentage;
+  return typeof n === 'number' && Number.isFinite(n) && n >= 0 && n <= 100 ? n : null;
+};
 
 // Normalize a Bar Assistant v6 cocktail resource (authenticated or public shape).
 export function fromBa(c: any): Cocktail {
@@ -53,6 +60,7 @@ export function fromBa(c: any): Cocktail {
     garnish: c.garnish ?? null,
     glass: nameOf(c.glass),
     method: nameOf(c.method),
+    dilution_percentage: dilutionOf(c.method),
     abv: c.abv ?? null,
     year: c.year ?? null,
     author: c.author ?? null,
