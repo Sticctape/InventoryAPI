@@ -254,7 +254,12 @@ sockets that are already open (they end at the token's original expiry, at most 
 
 **ntfy (new order alert to the owner).** When `NTFY_URL` is set, every new order is POSTed there:
 title `New order`, body like `Al: 2x Final Ward - less sweet`, priority `high`, tag `cocktail`.
-Failures are logged and never affect the order. Unset `NTFY_URL` turns it off.
+Unset `NTFY_URL` turns it off. ntfy.sh limits senders by IP address and Workers share theirs with other Cloudflare
+customers, so `src/alerts.ts` first sends the alert through the homelab (`POST /v1/alerts` on the creator service,
+which posts to ntfy from the home connection), then straight to ntfy if that fails. After one retry it is held in KV
+for 30 minutes and the 5-minute cron keeps trying; a late alert says how old it is. Failures are logged (Workers
+Logs) and never affect the order. The home route needs `CREATOR_URL`, `CREATOR_TOKEN` and `NTFY_URL` in the
+creator's `.env`; without them every alert goes straight to ntfy.
 
 **Web Push (guest's phone, order Ready or Declined).** The site's service worker subscribes with the
 VAPID key from `/push/key` and sends the subscription to `POST /push/subscribe`. Subscriptions belong to the

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { app, consumeTicket, handleQueueSocket } from '../src/app';
 import { CLOSE_SESSION_EXPIRED, QueueHub } from '../src/hub';
 import { b64url } from '../src/auth';
+import { ALERT_TIMING } from '../src/alerts';
 import { encryptPayload, isAllowedPushEndpoint, vapidAuthorization } from '../src/webpush';
 import { makeEnv, mockBa } from './helpers';
 import type { Env } from '../src/env';
@@ -100,6 +101,7 @@ beforeEach(() => {
   pending = [];
   hubCalls = [];
   ntfyCalls = [];
+  ALERT_TIMING.retryMs = 1;
   ntfyMode = 'ok';
   pushCalls = [];
   pushStatus = {};

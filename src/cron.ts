@@ -1,4 +1,5 @@
 // Scheduled jobs. index.ts dispatches on event.cron.
+import { resendHeldAlerts } from './alerts';
 import type { Env } from './env';
 import { autoCompleteReady, barState, closeNight, currentNight, getItem, isIdle, itemView, pruneOld } from './pos';
 import { emit, pushBarClosed } from './pos-notify';
@@ -36,6 +37,9 @@ export async function runPosCron(env: Env) {
 }
 
 export async function runScheduled(cron: string, env: Env) {
-  if (cron === POS_CRON) return { pos: await runPosCron(env) };
+  if (cron === POS_CRON) {
+    const alerts = await resendHeldAlerts(env).catch(err => { console.error('Held alerts failed', err); return 0; });
+    return { pos: await runPosCron(env), alerts_resent: alerts };
+  }
   return { photos: await warmPhotos(env) };
 }
