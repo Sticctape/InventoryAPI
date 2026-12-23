@@ -52,6 +52,10 @@ export interface Env {
   CREATOR_LIMITER?: RateLimit;           // POST /creator/creations per requester (tab or login)
   CREATOR_IP_LIMITER?: RateLimit;        // POST /creator/creations per IP (whole party behind one home IP)
 
+  // Now playing (src/spotify.ts). No song is shown when these are unset.
+  SPOTIFY_CLIENT_ID?: string;
+  SPOTIFY_CLIENT_SECRET?: string;
+
   // Web Push to guests (push endpoints return 503 when these are unset).
   VAPID_PUBLIC_KEY?: string;      // base64url, 65-byte uncompressed P-256 point
   VAPID_PRIVATE_KEY?: string;     // base64url, 32-byte private scalar

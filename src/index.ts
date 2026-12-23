@@ -6,6 +6,7 @@ import type { Env } from './env';
 import { runScheduled } from './cron';
 import { PHOTO_PREFIX, handlePhoto } from './photos';
 import { withSecurityHeaders } from './security';
+import { SONG_ART_PREFIX, handleSongArt } from './spotify';
 
 export { QueueHub } from './hub';
 
@@ -19,6 +20,7 @@ export default {
     // Their own stricter CSP is kept.
     if (pathname.startsWith(PHOTO_PREFIX)) return withSecurityHeaders(await handlePhoto(req, env, ctx));
     if (pathname.startsWith(BOTTLE_PHOTO_PREFIX)) return withSecurityHeaders(await handleBottlePhoto(req, env, ctx));
+    if (pathname.startsWith(SONG_ART_PREFIX)) return withSecurityHeaders(await handleSongArt(req, env, ctx));
     return app.fetch(req, env, ctx); // the app adds the headers itself (src/app.ts middleware)
   },
   // Crons (see src/cron.ts): every 5 min the POS jobs (auto-complete Ready, auto-close idle nights);

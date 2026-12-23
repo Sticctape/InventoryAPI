@@ -31,6 +31,8 @@ BA_DRAFT_BAR = "2"  # Bar Assistant bar that saved custom drinks go to (2 = Bar 
 #   BA_WRITE_TOKEN                              Bar Assistant PAT for "save custom drink to BA": cocktails.write +
 #                                               cocktails.read; its user must be admin/general member of BA_DRAFT_BAR
 
+# Optional (now playing):
+#   SPOTIFY_CLIENT_ID, SPOTIFY_CLIENT_SECRET    the owner's Spotify developer app; see README "Now playing"
 # Optional (bottles):
 #   BA_SHELF_TOKEN                              Bar Assistant token that may change bar 1's stock; see README "Bottles"
 
