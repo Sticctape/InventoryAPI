@@ -16,6 +16,7 @@ import {
 } from './pos';
 import { barEvent, emit, ntfyRound, pushItemStatus } from './pos-notify';
 import { buildReceipt } from './receipt';
+import { runningLow, stockChanged } from './stock';
 import { exportCsv, nightStats, nightsList, parseBound } from './stats';
 import {
   TAB_NAME_MAX, type TabRow, createTab, deleteTab, forgetKey, getTab, isPin, isTabCode, isTabKey, issueKey, listTabs,
@@ -484,6 +485,7 @@ export function registerPosRoutes(app: Hono<AppEnv>) {
     }
     defer(c, itemEvent(c.env, updated));
     if (to === 'ready' || to === 'declined' || to === 'cancelled') defer(c, pushItemStatus(c.env, updated));
+    defer(c, stockChanged(c.env, updated.id));
     return ok(c, { item: await itemView(c.env, updated) });
   });
 
@@ -542,6 +544,7 @@ export function registerPosRoutes(app: Hono<AppEnv>) {
     }
     const updated = (await getItem(c.env, item.id))!;
     defer(c, itemEvent(c.env, updated));
+    defer(c, stockChanged(c.env, updated.id)); // a different recipe may have been poured
     return ok(c, { item: await itemView(c.env, updated) });
   });
 
@@ -634,8 +637,10 @@ export function registerPosRoutes(app: Hono<AppEnv>) {
 
 export async function queueV2(env: Env) {
   const bar = await barState(env);
-  if (!bar.night_id) return { bar, open: [], done: [] };
-  return { bar, ...await queueRounds(env, bar.night_id) };
+  if (!bar.night_id) return { bar, open: [], done: [], low: [] };
+  // The queue must load whatever happens to the stock count.
+  const low = await runningLow(env).catch(err => { console.error('Reading low stock failed', err); return []; });
+  return { bar, ...await queueRounds(env, bar.night_id), low };
 }
 
 export const BA_CLAIM_TTL_MS = 2 * 60_000;

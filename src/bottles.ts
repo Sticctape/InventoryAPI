@@ -6,6 +6,7 @@ import { suggestIngredient } from './bottle-match';
 import { bottlePhotoPath } from './bottle-photos';
 import type { Env } from './env';
 import { newId } from './orders';
+import { poursSinceCount } from './stock';
 import { cleanOptional, cleanText } from './text';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -73,7 +74,7 @@ const finished = (b: Pick<BottleRow, 'level_ml' | 'spares'>) => b.level_ml === 0
 // `offer` is the change to Bar Assistant's stock worth asking the owner about: 'out' when this was the last
 // bottle of an ingredient it still lists, 'in' when there is a bottle of one it lists as out. A bottle that was
 // never counted says nothing about "in", but it does keep its ingredient from being called finished.
-function ownerBottle(b: BottleRow, all: BottleRow[], ba: BaIngredients | null) {
+function ownerBottle(b: BottleRow, all: BottleRow[], ba: BaIngredients | null, pours: Map<string, number>) {
   const link: BaIngredient | null = (b.ingredient_id !== null && ba?.list.find(i => i.id === b.ingredient_id)) || null;
   let offer: 'in' | 'out' | null = null;
   if (link && ba?.checked) {
@@ -84,6 +85,7 @@ function ownerBottle(b: BottleRow, all: BottleRow[], ba: BaIngredients | null) {
   return {
     id: b.id, ...publicBottle(b),
     size_ml: b.size_ml, level_ml: b.level_ml, spares: b.spares, counted_at: b.counted_at, listed: !!b.listed,
+    pours: pours.get(b.id) ?? 0, // since counted_at; above 0 the level is the countdown's estimate
     ingredient: b.ingredient_id === null ? null : {
       id: b.ingredient_id, name: link?.name ?? b.ingredient_name ?? '',
       in_stock: link && ba?.checked ? link.in_stock : null,
@@ -99,9 +101,9 @@ function ownerBottle(b: BottleRow, all: BottleRow[], ba: BaIngredients | null) {
 const allBottles = async (env: Env) => (await env.DB.prepare('SELECT * FROM bottles').all<BottleRow>()).results;
 
 export async function ownerShelf(env: Env) {
-  const [all, ba] = await Promise.all([allBottles(env), baIngredients(env)]);
+  const [all, ba, pours] = await Promise.all([allBottles(env), baIngredients(env), poursSinceCount(env)]);
   return {
-    bottles: [...all].sort(byShelf).map(b => ownerBottle(b, all, ba)),
+    bottles: [...all].sort(byShelf).map(b => ownerBottle(b, all, ba, pours)),
     stock_checked: !!ba?.checked,
     can_mark: !!env.BA_SHELF_TOKEN, // else the page links to Bar Assistant instead
     ba_url: env.BA_UI_URL ?? null,
@@ -109,9 +111,9 @@ export async function ownerShelf(env: Env) {
 }
 
 export async function ownerView(env: Env, id: string) {
-  const [all, ba] = await Promise.all([allBottles(env), baIngredients(env)]);
+  const [all, ba, pours] = await Promise.all([allBottles(env), baIngredients(env), poursSinceCount(env)]);
   const b = all.find(x => x.id === id);
-  return b ? ownerBottle(b, all, ba) : null;
+  return b ? ownerBottle(b, all, ba, pours) : null;
 }
 
 export const getBottle = (env: Env, id: string) =>
@@ -244,6 +246,13 @@ export async function setLevel(env: Env, id: string, quarters: number) {
   const at = new Date().toISOString();
   await env.DB.prepare('UPDATE bottles SET level_ml = CAST(ROUND(size_ml * ? / 4.0) AS INTEGER), counted_at = ?, updated_at = ? WHERE id = ?')
     .bind(quarters, at, at, id).run();
+}
+
+/** "Looks right": the owner checked the bottle and agrees with the countdown. False for one that was never counted. */
+export async function confirmLevel(env: Env, id: string): Promise<boolean> {
+  const at = new Date().toISOString();
+  const r = await env.DB.prepare('UPDATE bottles SET counted_at = ?, updated_at = ? WHERE id = ? AND level_ml IS NOT NULL').bind(at, at, id).run();
+  return (r.meta?.changes ?? 0) === 1;
 }
 
 /** Swaps an empty bottle for a spare. Only from empty, so a double tap can't open two. */
