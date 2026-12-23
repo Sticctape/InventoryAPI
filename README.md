@@ -358,9 +358,8 @@ is, unopened spares and a photo. Bar Assistant still decides which ingredients a
   ingredient is finished, `in` when there is a bottle of one Bar Assistant has as out. Nothing changes until `/stock` is called.
 - `suggestion` is the ingredient an unlinked bottle probably pours as, going by its label (`src/bottle-match.ts`).
 - Without the optional secret `BA_SHELF_TOKEN`, `can_mark` is false and the site links to Bar Assistant instead. The token's
-  user must be an admin or moderator of bar 1. **Check first which ability Bar Assistant wants**: look for
-  `inventory/ingredients/batch-store` in `routes/api.php` inside its container. If it says `ability:*`, only a token with full
-  access works, and that is a lot to hand to a public Worker.
+  user must be an admin or moderator of bar 1. Bar Assistant v6 only opens its inventory routes to tokens with ability `*`
+  (checked 2026-12-23), so this would hand a full-access token to a public Worker. Leave it unset unless that changes.
 - `src/ba-shelf.ts` is the one place that writes stock. It also drops the creator's cached shelf list.
 
 Deploy: `npx wrangler d1 migrations apply streeter-api --remote` (0006 only adds a table) before `npm run deploy`. Then bring
