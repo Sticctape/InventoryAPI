@@ -42,6 +42,9 @@ async function pages(env: Env, path: string): Promise<any[]> {
   return out;
 }
 
+/** Every ingredient, with its place in the tree and whether the bar has it. */
+export const ingredientPages = (env: Env) => pages(env, '/ingredients?include=ingredientParts');
+
 const WINE = /\b(vermouth|wine|sherry|port|porto|champagne|prosecco|cava|madeira|marsala|lillet|quinquina|sake|cremant)\b/;
 const LIQUEUR = /\b(liqueurs?|amar[oi]|aperitivos?|aperitifs?|aperol|campari|becherovka|pimms|schnapps|creme de|curacao|triple sec|chartreuse|falernum)\b/;
 const SOFT = /\b(syrups?|vinegar|teas?|juices?|sodas?|extract|cherries|raisins?|non alcoholic|alcohol free|zero proof|alternative)\b/;
@@ -100,7 +103,7 @@ export async function ourBar(c: C): Promise<OurBar> {
   const { env } = c;
   const [cocktails, ingredients] = await Promise.all([
     pages(env, `/cocktails?bar_id=${encodeURIComponent(env.BA_BAR)}&include=${COCKTAIL_INCLUDES}`),
-    pages(env, '/ingredients?include=ingredientParts'),
+    ingredientPages(env),
   ]);
   return buildBar(cocktails, ingredients, await substitutes(c, cocktails));
 }

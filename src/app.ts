@@ -18,6 +18,8 @@ import { TAB_PUSH_TTL_S, MAX_PUSH_PER_TAB, fail, queueV2, registerPosRoutes, tab
 import { registerCreatorRoutes } from './creator';
 import { registerFeaturedRoutes } from './featured';
 import { registerBottleRoutes } from './bottle-routes';
+import { registerOptionRoutes } from './option-routes';
+import { menuWithOptions } from './options';
 import { registerPartyRoutes } from './party-routes';
 import { registerShoppingRoutes } from './shopping';
 import { nowPlaying, registerSpotifyRoutes } from './spotify';
@@ -117,7 +119,7 @@ app.get('/bar', async c => {
 
 // Each cocktail carries `eighty_six` (out tonight). 86'd drinks stay listed so the UI can grey them out.
 app.get('/menu', async c => {
-  const [data, bar] = await Promise.all([menu(c.env, role(c)), barState(c.env)]);
+  const [data, bar] = await Promise.all([menuWithOptions(c.env, role(c)), barState(c.env)]);
   cacheFor(c, 15);
   return c.json(markEightySix(data, bar.eighty_six));
 });
@@ -482,6 +484,7 @@ registerPartyRoutes(app);
 registerBottleRoutes(app);
 registerUnlockRoutes(app);
 registerShoppingRoutes(app);
+registerOptionRoutes(app);
 registerSpotifyRoutes(app);
 
 app.notFound(c => c.json({ error: 'Not found' }, 404));

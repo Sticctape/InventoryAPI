@@ -4,6 +4,7 @@ import { BarAssistantError } from './ba';
 import type { AppEnv } from './env';
 import { defer, jsonBody, requireQueueRole, role } from './http';
 import { markEightySix } from './menu';
+import { withOptions } from './options';
 import {
   PARTY_SLUG, type PartyRow, type SaveError, UnknownDrinks, createParty, deleteParty, getParty, listParties, parsePartyInput,
   partyBySlug, partyEditor, partyMenu, setLive, updateParty,
@@ -28,7 +29,7 @@ export function registerPartyRoutes(app: Hono<AppEnv>) {
     const slug = c.req.param('slug');
     const p = PARTY_SLUG.test(slug) ? await partyBySlug(c.env, slug) : null;
     if (!p || !(p.live || p.listed || requireQueueRole(c))) return fail(c, 404, 'not_found', 'Party not found');
-    const data = await partyMenu(c.env, p, role(c));
+    const data = await withOptions(c.env, await partyMenu(c.env, p, 'owner'), role(c));
     return ok(c, markEightySix(data, p.live ? (await barState(c.env)).eighty_six : []));
   });
 

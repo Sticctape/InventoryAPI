@@ -7,6 +7,7 @@ import { BaWriteError, createDraft, draftCocktail, draftId, findDraftByName } fr
 import type { AppEnv, Env, Role, Session } from './env';
 import { defer, ip, jsonBody, limited, requireQueueRole, role } from './http';
 import { cocktail, menu, menuCocktails } from './menu';
+import { parseOptions, resolveOptions } from './options';
 import {
   type CustomSpec, type ItemRow, type ItemStatus, type NewItem, type TransitionError, ITEM_STATUSES, MAX_ITEMS_PER_ROUND, MAX_OPEN_CUSTOM_PER_TAB,
   MAX_OPEN_ITEMS_PER_TAB, MESSAGE_MAX, PAUSE_MESSAGE_MAX, REASON_MAX, IDEMPOTENCY_TTL_MS,
@@ -142,11 +143,14 @@ export function parseRoundItems(body: any): NewItem[] | string {
     if (it.type === 'menu') {
       const slug = typeof it.cocktail === 'string' ? it.cocktail.trim().toLowerCase() : '';
       if (!SLUG.test(slug)) return `Drink ${n + 1} has no valid cocktail`;
-      out.push({ type: 'menu', cocktail_slug: slug, cocktail_name: slug, custom: null, ...common });
+      const options = parseOptions(it.options);
+      if (typeof options === 'string') return `Drink ${n + 1}: ${options}`;
+      out.push({ type: 'menu', cocktail_slug: slug, cocktail_name: slug, custom: null, options, ...common });
     } else if (it.type === 'custom') {
+      if (it.options != null) return `Drink ${n + 1}: a custom request has no options, describe it instead`;
       const spec = parseCustomSpec(it.custom);
       if (typeof spec === 'string') return `Drink ${n + 1}: ${spec}`;
-      out.push({ type: 'custom', cocktail_slug: null, cocktail_name: 'Custom request', custom: spec, ...common });
+      out.push({ type: 'custom', cocktail_slug: null, cocktail_name: 'Custom request', custom: spec, options: null, ...common });
     } else {
       return `Drink ${n + 1} has an unknown type`;
     }
@@ -158,6 +162,7 @@ const roundErrors = {
   closed: [409, 'The bar is closed right now'],
   paused: [409, 'Ordering is paused for a moment'],
   unavailable: [409, 'Some drinks just ran out'],
+  option_unavailable: [409, "One of your changes isn't available anymore"],
   custom_limit: [409, `You can have ${MAX_OPEN_CUSTOM_PER_TAB} custom request on the go at a time`],
   too_many_open: [429, `You already have ${MAX_OPEN_ITEMS_PER_TAB} drinks on the way`],
   conflict: [409, 'Something changed, please try again'],
@@ -369,6 +374,10 @@ export function registerPosRoutes(app: Hono<AppEnv>) {
         }
       });
       if (bad.length) return refuse(409, 'unavailable', roundErrors.unavailable[1], { items: bad, names });
+      const refused = await resolveOptions(c.env, items, available);
+      if (refused.length) {
+        return refuse(409, 'option_unavailable', roundErrors.option_unavailable[1], { items: refused, names: refused.map(n => items[n]!.cocktail_name) });
+      }
     }
 
     const exempt = session.role === 'owner' || session.role === 'staff';
