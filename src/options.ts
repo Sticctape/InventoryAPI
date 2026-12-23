@@ -43,8 +43,9 @@ const KINDS: [kind: string, family: string, match: RegExp][] = [
   ['whiskey', 'whiskey', /\b(whiske?y|whiskeys|whiskies)\b/],
 ];
 const familyOf = (kind: string) => KINDS.find(k => k[0] === kind)?.[1];
-const FLAVORED = /\b(cream|sloe|cherry|apricot|peach|blackberry|pineapple|coconut|banana|coffee)\b/; // sold as gin or rum, poured for the flavor
+const FLAVORED = /\b(cream|sloe|cherry|apricot|peach|blackberry|pineapple|coconut|banana|coffee|apple(?! brandy)|honey|cinnamon|vanilla|caramel|peanut butter|raspberry|strawberry|mango|grapefruit|citron)\b/; // sold as whiskey, gin or rum, poured for the flavor
 const TOO_STRONG = /\boverproof\b/; // a splash in a tiki drink, not a full pour in someone's sour
+const KEPT_BACK = /\bardbeg\b/; // bottles for sipping, not for swapping into a cocktail
 const LIQUEUR = /\b(amaretto|disaronno|limoncello|sambuca|kahlua|baileys|benedictine|drambuie|frangelico|galliano|midori)\b/; // names that don't say so
 const NO_ALCOHOL = /\b(non alcoholic|alcohol free|zero proof|mocktails?|virgin)\b/;
 const SWEET = /\b(syrups?|sugar|honey|agave|nectar|maple|grenadine|orgeat|falernum|cordial|cream of coconut|coco lopez|jam|marmalade|cola|tonic|lemonade|ginger beer|ginger ale|sweet vermouth|creme de|curacao|triple sec|cointreau|maraschino|pineapple juice|orange juice|apple juice|puree|cider)\b/;
@@ -138,7 +139,7 @@ function swapsFor(kind: string, used: Set<string>, bottles: Shelved[]): string[]
   const perKind = new Map<string, number>();
   const seen = new Set<string>(); // "Vida Del Maguey" and "Del Maguey Vida": one bottle entered twice
   return bottles
-    .filter(b => b.kind && b.kind !== kind && b.in_stock && !b.category && !used.has(plain(b.name)) && !TOO_STRONG.test(plain(b.name)))
+    .filter(b => b.kind && b.kind !== kind && b.in_stock && !b.category && !used.has(plain(b.name)) && !TOO_STRONG.test(plain(b.name)) && !KEPT_BACK.test(plain(b.name)))
     .sort((a, b) => a.name.localeCompare(b.name))
     .flatMap(b => {
       const words = plain(b.name).split(' ').sort().join(' ');
