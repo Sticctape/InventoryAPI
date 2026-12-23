@@ -3,7 +3,7 @@
 import { sendOwnerAlert } from './alerts';
 import type { Env } from './env';
 import { broadcast, vapidKeys } from './notify';
-import { optionsText } from './options';
+import { optionsText } from './item-options';
 import type { BarState, CustomSpec, Item, ItemRow, Round } from './pos';
 import { parseCustom } from './pos';
 import { type PushTarget, sendPush } from './webpush';

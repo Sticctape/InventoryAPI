@@ -8,7 +8,7 @@
 import { BarAssistantError, baGet } from './ba';
 import type { BottleRow } from './bottles';
 import type { Env } from './env';
-import { type DrinkOptions, parseStored } from './options';
+import { type DrinkOptions, parseStored } from './item-options';
 import type { ItemRow } from './pos';
 import { emit } from './pos-notify';
 

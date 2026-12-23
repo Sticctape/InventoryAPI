@@ -4,7 +4,7 @@
 // D1 batch (one transaction), with its audit row inserted under the same condition first. Whoever
 // writes second changes nothing and is told so (stale / in_progress), so concurrent taps are safe.
 import type { Env, Role } from './env';
-import { type DrinkOptions, type OptionsView, optionsView, parseStored } from './options';
+import { type DrinkOptions, type OptionsView, optionsView, parseStored } from './item-options';
 import { newId } from './orders';
 import { type PartyInfo, livePartyInfo } from './parties';
 import { PIN_IP_WINDOW_MS, PIN_LOCK_WINDOW_MS, type TabRow, drinksTonight } from './tabs';

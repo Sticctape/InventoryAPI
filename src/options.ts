@@ -3,6 +3,7 @@
 // What a drink offers is worked out here from its recipe and the bar's shelf, sent along with GET /menu (names only),
 // and worked out again when a round comes in: anything that isn't offered at that moment is refused.
 import type { Env, Role } from './env';
+import type { DrinkOptions } from './item-options';
 import { type Menu, type MenuItem, menu } from './menu';
 import { pourMl } from './stock';
 import { cleanText } from './text';
@@ -23,13 +24,6 @@ export const ALL_DRINKS = '*';
 
 /** What GET /menu says a drink can be changed to. `base` is the spirit a swap replaces. */
 export interface Offer { less_sweet: boolean; lighter: boolean; stronger: boolean; base: string | null; swaps: string[] }
-
-/** What a guest picked, as stored with the drink. */
-export interface DrinkOptions {
-  sweet: 'less' | null;
-  strength: 'lighter' | 'stronger' | null;
-  swap: { id: number; name: string; from: string } | null;
-}
 
 // ---------------------------------------------------------------------------
 // The shelf: every spirit, liqueur and wine Bar Assistant knows, and which are in stock
@@ -258,18 +252,3 @@ export async function resolveOptions(
   });
   return bad;
 }
-
-export function parseStored(json: string | null | undefined): DrinkOptions | null {
-  if (!json) return null;
-  try { return JSON.parse(json) as DrinkOptions; } catch { return null; }
-}
-
-/** What clients get to see: names, not Bar Assistant ids. */
-export const optionsView = (o: DrinkOptions | null) =>
-  o && { sweet: o.sweet, strength: o.strength, base: o.swap && { name: o.swap.name, from: o.swap.from } };
-export type OptionsView = ReturnType<typeof optionsView>;
-
-/** "less sweet, stronger, Bulleit Bourbon instead of Rye" */
-export const optionsText = (o: OptionsView) => (o ? [
-  o.sweet && 'less sweet', o.strength, o.base && `${o.base.name} instead of ${o.base.from}`,
-].filter(Boolean).join(', ') : '');
