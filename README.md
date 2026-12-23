@@ -37,6 +37,7 @@ Bump `<ROLE>_TOKEN_VERSION` to sign out everyone with that role.
 | GET | `/menu` | public | tonight's menu: the live party's (see "Party menus"), else BA's; each cocktail filtered by role |
 | GET | `/cocktails` | public | `q`, `ingredient`, `tag`/`glass`/`method`/`collection` (numeric ids), `in_stock`, `sort`, `page`; 24 per page |
 | GET | `/cocktails/:slug` | public | filtered by role; spec roles also get `dilution_percentage` from the BA method (batch calculator) |
+| GET | `/featured` | public | the drink of the week, or null; see "Drink of the week" |
 | POST | `/bar/open`, `/bar/close` | staff, owner | ordering only works while open |
 | POST | `/orders` | customer+ | `{ name, cocktail: slug, qty?, notes? }`; tonight's menu only; 3 open per guest |
 | GET | `/orders/mine` | customer+ | this phone's orders |
@@ -334,6 +335,27 @@ Assistant is down and the save adds a new drink; edits to existing drinks still 
 
 Deploy: `npx wrangler d1 migrations apply streeter-api --remote` (0005 only adds a table) **before** `npm run deploy`,
 because `/bar` and `/menu` read the new table. Then deploy the site.
+
+## Drink of the week
+
+The featured spot on the site's home page, queued ahead of time on `/featured/` and stored in D1 (`featured`, migration
+0011). A drink runs for 7 days from its start date, or until the next one starts. Days change at midnight in Grand Rapids
+(`BAR_TIME_ZONE` in `src/featured.ts`). When nothing is running the spot is empty and the site hides it.
+
+| Method | Path | Who | Notes |
+| --- | --- | --- | --- |
+| GET | `/featured` | public | `{ featured: { blurb, cocktail } \| null }`; `cocktail` is filtered by role, `blurb` null means use its description |
+| GET | `/featured/schedule` | owner | `{ today, next_open, stock_checked, entries }`: running, upcoming and the last 8 that ran, oldest first |
+| POST | `/featured` | owner | `{ slug, starts_on, blurb? }` -> 201, the schedule |
+| PATCH / DELETE | `/featured/:id` | owner | any of the same fields / removes it; both answer with the schedule |
+
+Errors: 409 `date_taken`, 400 `past` (that week is over), 400 `unknown_drink`, 503 `library_unavailable` (Bar Assistant is
+down and the drink is a new choice; dates and text can still be changed).
+
+- **Homelab down:** the recipe comes from Bar Assistant, then the KV copy, then the copy saved with the entry.
+- **Drink deleted from the bar:** the spot is empty and the owner's list says why. Out of stock only warns the owner.
+
+Deploy: apply migration 0011 (it only adds a table) before `npm run deploy`, then deploy the site.
 
 ## Setup (first time)
 
