@@ -4,7 +4,7 @@ import type { Context, Hono } from 'hono';
 import { BarAssistantError, barCocktail, barCocktailsByIds } from './ba';
 import type { AppEnv, Env, Role } from './env';
 import { jsonBody, role } from './http';
-import { newId } from './orders';
+import { newId } from './nights';
 import { fail, needOwner, ok } from './pos-routes';
 import { cleanOptional } from './text';
 import { type Cocktail, fromBa, viewFor } from './views';
