@@ -18,6 +18,7 @@ import { TAB_PUSH_TTL_S, MAX_PUSH_PER_TAB, fail, queueV2, registerPosRoutes, tab
 import { registerCreatorRoutes } from './creator';
 import { registerFeaturedRoutes } from './featured';
 import { registerPartyRoutes } from './party-routes';
+import { registerUnlockRoutes } from './unlocks';
 import { withSecurityHeaders } from './security';
 import { cleanOptional, cleanText } from './text';
 import { canSeeSpecs, fromBa, viewFor } from './views';
@@ -474,5 +475,6 @@ registerPosRoutes(app);
 registerCreatorRoutes(app);
 registerFeaturedRoutes(app);
 registerPartyRoutes(app);
+registerUnlockRoutes(app);
 
 app.notFound(c => c.json({ error: 'Not found' }, 404));
