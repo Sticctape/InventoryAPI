@@ -68,7 +68,7 @@ function edgeCache(): Cache | null {
   return typeof caches !== 'undefined' ? (caches as unknown as { default: Cache }).default : null;
 }
 
-function photoHeaders(type: string, etag: string, maxAge: number): Headers {
+export function photoHeaders(type: string, etag: string, maxAge: number): Headers {
   return new Headers({
     'Content-Type': type,
     'Cache-Control': `public, max-age=${maxAge}, immutable`,
@@ -115,9 +115,9 @@ export function upstreamUrls(env: Env, image: any, variant: Variant): string[] {
   return out;
 }
 
-async function readCapped(resp: Response): Promise<Uint8Array | null> {
+export async function readCapped(resp: Response | Request, max = MAX_PHOTO_BYTES): Promise<Uint8Array | null> {
   const declared = Number(resp.headers.get('Content-Length') ?? '0');
-  if (declared > MAX_PHOTO_BYTES) return null;
+  if (declared > max) return null;
   if (!resp.body) return null;
   const reader = resp.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -126,7 +126,7 @@ async function readCapped(resp: Response): Promise<Uint8Array | null> {
     const { done, value } = await reader.read();
     if (done) break;
     total += value.byteLength;
-    if (total > MAX_PHOTO_BYTES) {
+    if (total > max) {
       await reader.cancel();
       return null;
     }

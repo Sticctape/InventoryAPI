@@ -17,6 +17,7 @@ import { barEvent, pushBarClosed } from './pos-notify';
 import { TAB_PUSH_TTL_S, MAX_PUSH_PER_TAB, fail, queueV2, registerPosRoutes, tabFromHeader } from './pos-routes';
 import { registerCreatorRoutes } from './creator';
 import { registerFeaturedRoutes } from './featured';
+import { registerBottleRoutes } from './bottle-routes';
 import { registerPartyRoutes } from './party-routes';
 import { registerUnlockRoutes } from './unlocks';
 import { withSecurityHeaders } from './security';
@@ -475,6 +476,7 @@ registerPosRoutes(app);
 registerCreatorRoutes(app);
 registerFeaturedRoutes(app);
 registerPartyRoutes(app);
+registerBottleRoutes(app);
 registerUnlockRoutes(app);
 
 app.notFound(c => c.json({ error: 'Not found' }, 404));

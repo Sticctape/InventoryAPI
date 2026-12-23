@@ -13,6 +13,7 @@ BA_URL = "https://bar-api.streeter.cc"
 BA_BAR = "1"  # Bar Assistant bar id (1 = Streeters Distillery)
 ALLOWED_ORIGINS = "https://streeter.cc,https://www.streeter.cc"
 CREATOR_URL = "https://creator-api.streeter.cc"
+BA_UI_URL = "https://bar.streeter.cc"  # Bar Assistant pages the owner is linked to
 BA_DRAFT_BAR = "2"  # Bar Assistant bar that saved custom drinks go to (2 = Bar Back, not public)
 
 # Secrets (`npx wrangler secret put <NAME>`):
@@ -29,6 +30,9 @@ BA_DRAFT_BAR = "2"  # Bar Assistant bar that saved custom drinks go to (2 = Bar 
 # Optional (POS v2):
 #   BA_WRITE_TOKEN                              Bar Assistant PAT for "save custom drink to BA": cocktails.write +
 #                                               cocktails.read; its user must be admin/general member of BA_DRAFT_BAR
+
+# Optional (bottles):
+#   BA_SHELF_TOKEN                              Bar Assistant token that may change bar 1's stock; see README "Bottles"
 
 [[d1_databases]]
 binding = "DB"
