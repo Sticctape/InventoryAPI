@@ -141,7 +141,8 @@ A guest can ask for a menu drink less sweet, stronger or lighter, or with anothe
 
 - **Offered:** every drink in `GET /menu` and `GET /parties/:slug/menu` has `options: { less_sweet, lighter, stronger, base, swaps: string[] }`, or null when
   nothing can be changed. Names only. `base` is the recipe's largest pour of a base spirit. `swaps` are the other kinds of
-  spirit in stock in Bar Assistant, without the ones whose bottles are all counted as finished: at most 3 of a kind, 12 in total.
+  spirit in stock in Bar Assistant, without the ones whose bottles are all counted as finished: at most 2 of a kind,
+  10 in total, and nothing overproof.
 - **Alcohol-free drinks** (no spirit, liqueur or wine, or tagged as a mocktail) never offer strength or a base. Less sweet
   needs something sweet in the recipe.
 - **Ordering:** a menu item in `POST /rounds` takes `options: { sweet?: 'less', strength?: 'lighter'|'stronger', base?: <name from swaps> }`.

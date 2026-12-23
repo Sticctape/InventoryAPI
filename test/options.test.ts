@@ -59,6 +59,21 @@ describe('what a drink offers', () => {
   });
 });
 
+describe('a full shelf', () => {
+  const full = ['Bulleit Bourbon', 'Elijah Craig Bourbon', 'Woodford Reserve Bourbon', 'Old Overholt Rye Whiskey', 'Rittenhouse Rye Whiskey', 'Del Maguey Vida Mezcal',
+    'Vida Del Maguey Mezcal', 'Adictivo Tequila', 'Lalo Tequila', 'Smirnoff Vodka', 'Doorlys 12 year Rum', 'Smith & Cross Rum', 'Plantaray O.F.T.D Overproof Rum',
+    'Plantaray Pineapple Rum', 'Pierre Ferrand 1840 Cognac', 'Citadelle Gin', 'Aviation Gin'].map((name, i) => ing(200 + i, name));
+  it('offers every kind before a second bottle of one, once each, and no overproof or flavored rum', () => {
+    expect(offer([line(215, 'Citadelle Gin', 60)], {}, full)!.swaps).toEqual([
+      'Bulleit Bourbon', 'Elijah Craig Bourbon', 'Old Overholt Rye Whiskey', 'Rittenhouse Rye Whiskey', 'Del Maguey Vida Mezcal',
+      'Adictivo Tequila', 'Lalo Tequila', 'Smirnoff Vodka', 'Doorlys 12 year Rum', 'Pierre Ferrand 1840 Cognac',
+    ]);
+  });
+  it('knows liqueurs by name', () => {
+    expect(offer([line(99, 'Disaronno Amaretto', 45), line(20, 'Lemon juice', 20)])).toEqual({ less_sweet: true, lighter: true, stronger: true, base: null, swaps: [] });
+  });
+});
+
 let env: Env;
 let down: boolean;
 let ntfy: string[];

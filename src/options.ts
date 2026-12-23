@@ -13,8 +13,8 @@ import { type Cocktail, viewFor } from './views';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
-export const MAX_SWAPS = 12;
-const MAX_PER_KIND = 3;
+export const MAX_SWAPS = 10;
+const MAX_PER_KIND = 2;
 const BASE_NAME_MAX = 120;
 const SHELF_KEY = 'options:shelf';
 const SHELF_FRESH_MS = 5 * 60_000;
@@ -49,9 +49,11 @@ const KINDS: [kind: string, family: string, match: RegExp][] = [
   ['whiskey', 'whiskey', /\b(whiske?y|whiskeys|whiskies)\b/],
 ];
 const familyOf = (kind: string) => KINDS.find(k => k[0] === kind)?.[1];
-const FLAVORED = /\b(cream|sloe|cherry|apricot|peach|blackberry|coffee)\b/; // sold as gin or brandy, poured as a liqueur
+const FLAVORED = /\b(cream|sloe|cherry|apricot|peach|blackberry|pineapple|coconut|banana|coffee)\b/; // sold as gin or rum, poured for the flavor
+const TOO_STRONG = /\boverproof\b/; // a splash in a tiki drink, not a full pour in someone's sour
+const LIQUEUR = /\b(amaretto|disaronno|limoncello|sambuca|kahlua|baileys|benedictine|drambuie|frangelico|galliano|midori)\b/; // names that don't say so
 const NO_ALCOHOL = /\b(non alcoholic|alcohol free|zero proof|mocktails?|virgin)\b/;
-const SWEET = /\b(syrups?|sugar|honey|agave|nectar|maple|grenadine|orgeat|falernum|cordial|cream of coconut|coco lopez|jam|marmalade|cola|tonic|lemonade|ginger beer|ginger ale|sweet vermouth|creme de|curacao|triple sec|cointreau|maraschino|pineapple juice|orange juice|apple juice|cider)\b/;
+const SWEET = /\b(syrups?|sugar|honey|agave|nectar|maple|grenadine|orgeat|falernum|cordial|cream of coconut|coco lopez|jam|marmalade|cola|tonic|lemonade|ginger beer|ginger ale|sweet vermouth|creme de|curacao|triple sec|cointreau|maraschino|pineapple juice|orange juice|apple juice|puree|cider)\b/;
 
 export interface Shelved {
   id: number;
@@ -74,7 +76,7 @@ const spiritKind = (name: string, above: string[], type: BottleType) => {
 };
 
 const typeOf = (name: string, above: string[], strength: number): BottleType =>
-  (NO_ALCOHOL.test(plain(name)) ? 'other' : bottleType(name, above, strength));
+  (NO_ALCOHOL.test(plain(name)) ? 'other' : LIQUEUR.test(plain(name)) ? 'liqueur' : bottleType(name, above, strength));
 
 export function buildShelf(ingredients: any[]): Shelved[] {
   const names = new Map<number, string>(ingredients.map(i => [Number(i.id), String(i.name)]));
@@ -136,18 +138,26 @@ export function offerFor(c: Cocktail, bottles: Shelved[]): Offer | null {
   return { less_sweet, lighter: true, stronger: true, base: swaps.length ? base!.name : null, swaps };
 }
 
+/** Other kinds of spirit, close relatives first. Every kind gets a bottle before any gets a second one. */
 function swapsFor(kind: string, used: Set<string>, bottles: Shelved[]): string[] {
   const order = (b: Shelved) => (familyOf(b.kind!) === familyOf(kind) ? 0 : KINDS.length) + KINDS.findIndex(k => k[0] === b.kind);
   const perKind = new Map<string, number>();
+  const seen = new Set<string>(); // "Vida Del Maguey" and "Del Maguey Vida": one bottle entered twice
   return bottles
-    .filter(b => b.kind && b.kind !== kind && b.in_stock && !b.category && !used.has(plain(b.name)))
-    .sort((a, b) => order(a) - order(b) || a.name.localeCompare(b.name))
-    .filter(b => {
-      const n = (perKind.get(b.kind!) ?? 0) + 1;
-      perKind.set(b.kind!, n);
-      return n <= MAX_PER_KIND;
+    .filter(b => b.kind && b.kind !== kind && b.in_stock && !b.category && !used.has(plain(b.name)) && !TOO_STRONG.test(plain(b.name)))
+    .sort((a, b) => a.name.localeCompare(b.name))
+    .flatMap(b => {
+      const words = plain(b.name).split(' ').sort().join(' ');
+      const rank = perKind.get(b.kind!) ?? 0;
+      if (seen.has(words) || rank === MAX_PER_KIND) return [];
+      seen.add(words);
+      perKind.set(b.kind!, rank + 1);
+      return [{ b, rank }];
     })
-    .slice(0, MAX_SWAPS).map(b => b.name);
+    .sort((x, y) => x.rank - y.rank || order(x.b) - order(y.b))
+    .slice(0, MAX_SWAPS)
+    .sort((x, y) => order(x.b) - order(y.b) || x.rank - y.rank)
+    .map(x => x.b.name);
 }
 
 const inBar = async (env: Env) => {
