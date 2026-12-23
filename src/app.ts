@@ -7,7 +7,7 @@ import { QUEUE_ROLES, b64url, extractToken, roleForPassword, sha256Hex, signToke
 import { BarAssistantError, COCKTAIL_INCLUDES, baGet } from './ba';
 import type { AppEnv, Env, Role } from './env';
 import { defer, ip, limited, requireQueueRole, role } from './http';
-import { cocktail, menu } from './menu';
+import { cocktail, markEightySix, menu } from './menu';
 import {
   MAX_OPEN_PER_GUEST, STAFF_STATUSES, countOpenForGuest, createOrder, getOrder,
   openBar, openBarSession, ordersForGuest, publicOrder, queue, setStatus,
@@ -16,6 +16,7 @@ import { barState, closeNight, countOpenItemsTonight, currentNight, eightySix, t
 import { barEvent, pushBarClosed } from './pos-notify';
 import { TAB_PUSH_TTL_S, MAX_PUSH_PER_TAB, fail, queueV2, registerPosRoutes, tabFromHeader } from './pos-routes';
 import { registerCreatorRoutes } from './creator';
+import { registerPartyRoutes } from './party-routes';
 import { withSecurityHeaders } from './security';
 import { cleanOptional, cleanText } from './text';
 import { canSeeSpecs, fromBa, viewFor } from './views';
@@ -104,19 +105,15 @@ app.get('/bar', async c => {
     name: b.name ?? null,
     subtitle: b.subtitle ?? null,
     description: b.description ?? null,
-    ...state, // open, opened_at, night_id, paused, pause_message, eighty_six
+    ...state, // open, opened_at, night_id, paused, pause_message, eighty_six, party
   });
 });
 
 // Each cocktail carries `eighty_six` (out tonight). 86'd drinks stay listed so the UI can grey them out.
 app.get('/menu', async c => {
   const [data, bar] = await Promise.all([menu(c.env, role(c)), barState(c.env)]);
-  const out = new Set(bar.eighty_six);
-  for (const cat of data.categories) {
-    for (const item of cat.items) if (item.type === 'cocktail') item.eighty_six = !!item.slug && out.has(item.slug);
-  }
   cacheFor(c, 15);
-  return c.json(data);
+  return c.json(markEightySix(data, bar.eighty_six));
 });
 
 const LIST_FILTERS: Record<string, string> = {
@@ -474,5 +471,6 @@ app.delete('/push/subscribe', async c => {
 
 registerPosRoutes(app);
 registerCreatorRoutes(app);
+registerPartyRoutes(app);
 
 app.notFound(c => c.json({ error: 'Not found' }, 404));

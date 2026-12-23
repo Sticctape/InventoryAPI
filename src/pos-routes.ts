@@ -63,7 +63,7 @@ function needStaff(c: C): Role | Response {
   return requireQueueRole(c) ?? fail(c, 403, 'forbidden', 'Bar staff only');
 }
 
-function needOwner(c: C): Role | Response {
+export function needOwner(c: C): Role | Response {
   if (!c.get('session')) return fail(c, 401, 'login_required', 'Sign in first');
   return role(c) === 'owner' ? 'owner' : fail(c, 403, 'forbidden', 'Owner only');
 }

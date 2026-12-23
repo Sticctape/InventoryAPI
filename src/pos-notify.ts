@@ -1,5 +1,6 @@
 // POS v2 side effects: realtime events on the QueueHub, ntfy per round, Web Push to the tab's devices.
 // Fire-and-forget like notify.ts: callers hand the promise to waitUntil; failures are only logged.
+import { sendOwnerAlert } from './alerts';
 import type { Env } from './env';
 import { broadcast, vapidKeys } from './notify';
 import type { BarState, CustomSpec, Item, ItemRow, Round } from './pos';
@@ -45,22 +46,13 @@ export function ntfyRoundMessage(round: Round): string {
 }
 
 export async function ntfyRound(env: Env, round: Round): Promise<void> {
-  if (!env.NTFY_URL) return;
   const custom = round.items.some(i => i.type === 'custom');
-  // Header values must be ASCII; guest text only goes in the body.
-  const headers: Record<string, string> = {
-    Title: custom ? 'New round - custom request' : 'New round',
-    Priority: custom ? 'high' : 'default',
-    Tags: custom ? 'cocktail,sparkles' : 'cocktail',
-    'Content-Type': 'text/plain; charset=utf-8',
-  };
-  if (env.NTFY_TOKEN) headers.Authorization = `Bearer ${env.NTFY_TOKEN}`;
-  try {
-    const r = await fetch(env.NTFY_URL, { method: 'POST', headers, body: ntfyRoundMessage(round) });
-    if (!r.ok) console.error('ntfy failed', r.status);
-  } catch (err) {
-    console.error('ntfy failed', err);
-  }
+  await sendOwnerAlert(env, {
+    title: custom ? 'New round - custom request' : 'New round',
+    message: ntfyRoundMessage(round),
+    priority: custom ? 'high' : 'default',
+    tags: custom ? 'cocktail,sparkles' : 'cocktail',
+  });
 }
 
 export const ITEM_PUSH_STATUSES = ['ready', 'declined', 'needs_reply', 'cancelled'];
