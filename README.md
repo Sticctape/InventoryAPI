@@ -36,7 +36,7 @@ Bump `<ROLE>_TOKEN_VERSION` to sign out everyone with that role.
 | GET | `/bar` | public | name, description, image, `open` |
 | GET | `/menu` | public | tonight's menu: the live party's (see "Party menus"), else BA's; each cocktail filtered by role |
 | GET | `/cocktails` | public | `q`, `ingredient`, `tag`/`glass`/`method`/`collection` (numeric ids), `in_stock`, `sort`, `page`; 24 per page |
-| GET | `/cocktails/:slug` | public | filtered by role |
+| GET | `/cocktails/:slug` | public | filtered by role; spec roles also get `dilution_percentage` from the BA method (batch calculator) |
 | POST | `/bar/open`, `/bar/close` | staff, owner | ordering only works while open |
 | POST | `/orders` | customer+ | `{ name, cocktail: slug, qty?, notes? }`; tonight's menu only; 3 open per guest |
 | GET | `/orders/mine` | customer+ | this phone's orders |
@@ -363,7 +363,31 @@ is, unopened spares and a photo. Bar Assistant still decides which ingredients a
 - `src/ba-shelf.ts` is the one place that writes stock. It also drops the creator's cached shelf list.
 
 Deploy: `npx wrangler d1 migrations apply streeter-api --remote` (0006 only adds a table) before `npm run deploy`. Then bring
-the old catalog over: `OWNER_PASSWORD=... node scripts/import-bottles.mjs`, which is a dry run until you add `--write`.
+the old catalog over with `node scripts/import-bottles.mjs`, which is a dry run until you add `--write`. It uses wrangler's
+login and leaves levels and links for the owner to set.
+
+## Best next bottle
+
+Which bottle adds the most cocktails, for the site's `/next-bottle/`. Two lists that are never added together: `ours`
+(our own recipes, worked out here in `src/unlock-engine.ts`) and `books` (the bar books, from the creator service's
+`POST /v1/unlocks`). Names, photos and book pages only, never amounts.
+
+| Method | Path | Who | Notes |
+| --- | --- | --- | --- |
+| GET | `/unlocks` | owner | `source=ours\|books`, `types=spirit,liqueur,wine,bitters,other`, `groceries=1`. `{ makeable_now, drinks_total, singles, pairs, next_three, hidden, bottles, stale, as_of, ... }` |
+| GET | `/unlocks/what-if` | owner | `bottle`, `groceries=1`. `{ ours, books, books_offline }`; a side is null when it doesn't know the bottle |
+| POST | `/unlocks/hidden` | owner | `{ source, key, label, hidden }`: stop or resume suggesting a bottle, per list |
+| GET | `/unlocks/bring` | friend, staff, owner | up to five bottles, our recipes first, topped up from the books. Guests get 403 |
+
+- **Why not Bar Assistant's `/recommend`:** it counts every cocktail that uses an ingredient, even with three others
+  missing, and our read-only token can't call it. The engine follows Bar Assistant's own "can we make it" rules
+  (substitutes, more specific bottles, things made from parts), so buying a bottle unlocks exactly what was promised.
+- **Substitutes** are only on a cocktail's own page, so drinks we can't make are read once and kept in KV until edited.
+- **Books** answers are kept 6 hours per shelf and filter, so a changed shelf asks again. When the homelab is down the
+  last answer for that filter comes back with `stale: true`, or 503 `books_offline`. `ours` works either way.
+- `groceries=1` counts a drink that also needs juice, dairy or herbs, and lists those in `pick_up`.
+
+Deploy: migration 0013 first (it only adds a table; `/unlocks` reads it), then `npm run deploy`, then the site.
 
 ## Setup (first time)
 

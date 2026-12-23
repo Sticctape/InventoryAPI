@@ -146,6 +146,13 @@ await check('Cocktail photos go through the proxy', async () => {
   expect(bad.status === 404, `unknown image id returned ${bad.status}`);
   return `${c.slug}: thumb + full served, unknown id refused`;
 });
+await check('Best next bottle: signed-out visitors get nothing', async () => {
+  for (const path of ['/unlocks', '/unlocks/bring', '/unlocks/what-if?bottle=gin']) {
+    const r = await call(path);
+    expect(r.status === 401, `${path} returned ${r.status}`);
+  }
+  return '401 on all three';
+});
 await check('Party menus: live party on /bar, unknown party is 404, list is owner only', async () => {
   const bar = await call('/bar');
   expect('party' in (bar.json ?? {}), '/bar has no party field');

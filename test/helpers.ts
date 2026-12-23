@@ -100,7 +100,7 @@ export function makeEnv(overrides: Partial<Env> = {}): Env {
 // Shapes follow Bar Assistant v6 authenticated resources (CocktailResource, MenuResource).
 export const SPEC_COCKTAIL = {
   id: 42, bar_id: 1, slug: 'final-ward-1', name: 'Final Ward', description: 'Rye twist on the Last Word',
-  instructions: 'Shake hard.', garnish: 'Lemon twist', glass: { id: 1, name: 'Coupe' }, method: { id: 1, name: 'Shake' }, abv: 24,
+  instructions: 'Shake hard.', garnish: 'Lemon twist', glass: { id: 1, name: 'Coupe' }, method: { id: 1, name: 'Shake', dilution_percentage: 25 }, abv: 24,
   images: [{ id: 9, file_path: 'cocktails/1/final-ward.jpg', url: 'https://ba.test/uploads/cocktails/1/final-ward.jpg', thumb_url: '/api/images/9/thumb', placeholder_hash: 'HBkSHYSIeHiPiHh8eJd4eTN0EEQG', sort: 1 }], tags: [{ id: 1, name: 'sour' }, { id: 2, name: 'herbal' }], in_bar_shelf: true,
   ingredients: [
     { ingredient: { id: 7, name: 'Rye' }, amount: 22.5, units: 'ml', optional: false },
