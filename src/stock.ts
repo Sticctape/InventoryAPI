@@ -8,6 +8,7 @@
 import { BarAssistantError, baGet } from './ba';
 import type { BottleRow } from './bottles';
 import type { Env } from './env';
+import { type DrinkOptions, parseStored } from './options';
 import type { ItemRow } from './pos';
 import { emit } from './pos-notify';
 
@@ -46,13 +47,14 @@ const left = (b: Stocked) => (b.level_ml ?? 0) + b.spares * b.size_ml;
  * Which bottles a Bar Assistant recipe pours from. For each line: a bottle of that very ingredient, else of a listed
  * substitute, else of something more specific that is in stock (a London dry for "gin"). Between bottles of one
  * ingredient it's the emptiest that still covers the pour, because that is the open one. Uncounted bottles are skipped.
+ * A swapped base pours only from the bottle the guest picked, never from the one it replaced.
  */
-export function planPours(recipe: any, bottles: Stocked[]): { bottle_id: string; ml: number }[] {
+export function planPours(recipe: any, bottles: Stocked[], swap: DrinkOptions['swap'] = null): { bottle_id: string; ml: number }[] {
   const pours = new Map<string, number>();
   for (const line of recipe?.ingredients ?? []) {
     if (line.optional) continue;
     const ml = pourMl(line.amount, line.units);
-    const ways = [
+    const ways = swap && line.ingredient?.name === swap.from ? [{ id: swap.id, ml }] : [
       { id: line.ingredient?.id, ml },
       ...(line.substitutes ?? []).map((s: any) => ({ id: s?.ingredient?.id, ml: pourMl(s?.amount, s?.units) || ml })),
       ...(line.is_specified ? [] : line.variants_in_shelf ?? []).map((v: any) => ({ id: v?.id, ml })),
@@ -70,7 +72,7 @@ export function planPours(recipe: any, bottles: Stocked[]): { bottle_id: string;
   return [...pours].map(([bottle_id, ml]) => ({ bottle_id, ml }));
 }
 
-async function recipePours(env: Env, slug: string) {
+async function recipePours(env: Env, slug: string, swap: DrinkOptions['swap']) {
   let recipe: any;
   try {
     // The detail route: only it has substitutes and variants. The slug was checked against our bar when it was ordered.
@@ -81,7 +83,7 @@ async function recipePours(env: Env, slug: string) {
     throw err; // homelab down and no copy: stays uncounted, so the cron tries again
   }
   const bottles = await env.DB.prepare('SELECT id, ingredient_id, size_ml, level_ml, spares FROM bottles WHERE level_ml IS NOT NULL AND ingredient_id IS NOT NULL').all<Stocked>();
-  return planPours(recipe, bottles.results);
+  return planPours(recipe, bottles.results, swap);
 }
 
 /** Makes the bottles match one drink's current state. Safe to run any number of times. True when a bottle changed. */
@@ -91,7 +93,9 @@ export async function syncStock(env: Env, itemId: string): Promise<boolean> {
     if (!item) return false;
     const want = wantedPour(item);
     if (want === undefined || want === item.poured) return false;
-    const pours = want ? await recipePours(env, want) : [];
+    // Options belong to the drink that was ordered, not to another recipe the bartender made instead.
+    const swap = want === item.cocktail_slug ? parseStored(item.options)?.swap ?? null : null;
+    const pours = want ? await recipePours(env, want, swap) : [];
     const at = item.ready_at ?? item.status_at;
 
     const still = 'EXISTS (SELECT 1 FROM items WHERE id = ? AND version = ? AND poured IS ?)';

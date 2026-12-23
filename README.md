@@ -88,6 +88,7 @@ All POS responses are `Cache-Control: no-store`; errors are `{ error, code, ... 
 | POST | `/items/:id/reply` | [tab] | answer the bartender's question (`needs_reply` -> `received`) |
 | POST | `/items/:id/rating` | [tab] | `{ rating: -1\|0\|1 }` on a completed item |
 | GET | `/queue?v=2` | staff | `{ bar, open, done, low }`; `low` is under "Stock countdown" (also with header `X-POS: 2`); without it `/queue` keeps the legacy shape |
+| GET, POST | `/options` | owner | switch drink options on and off; see "Drink options" |
 | POST | `/items/:id/status` | staff | `{ status, version, reason? }`; enforced transitions, 409 `stale` / `bad_transition` |
 | POST | `/items/:id/ask` | staff | `{ message, version }` question on a custom item |
 | POST | `/items/:id/made` | staff | `{ slug?, name?, version? }` what was actually made; one of slug/name required (400); 409 `bad_transition` on cancelled/declined, 409 `stale` on a version mismatch |
@@ -103,7 +104,7 @@ every refusal below re-checks the key first, so a parallel retry gets the round 
 count against the rate limits);
 bar open (409 `closed`); not paused (409 `paused`); `ORDER_LIMITER` per tab and `ORDER_IP_LIMITER` per IP (429
 `rate_limited`); every menu slug on tonight's menu and not 86'd (409 `unavailable` with `items`/`names`, whole round
-rejected); at most 1 open custom per tab (409 `custom_limit`); at most 8 open items per tab, staff/owner exempt (429
+rejected); every drink option still offered (409 `option_unavailable`, same extras); at most 1 open custom per tab (409 `custom_limit`); at most 8 open items per tab, staff/owner exempt (429
 `too_many_open`). The insert itself re-checks open/paused/86/limits in SQL, so a race between the checks and the write
 cannot slip through. Customs never need Bar Assistant, so they work while the homelab is down.
 
@@ -133,6 +134,28 @@ status_reason, cocktail_name, made_name, custom } }`, `Topic` = item id.
 
 Responses with specs are `private, no-store`; public ones are cacheable. If Bar Assistant is down,
 `/menu`, `/bar` and the first page of `/cocktails` fall back to the last good copy in KV.
+
+### Drink options
+
+A guest can ask for a menu drink less sweet, stronger or lighter, or with another base spirit (`src/options.ts`, migration 0009).
+
+- **Offered:** every drink in `GET /menu` and `GET /parties/:slug/menu` has `options: { less_sweet, lighter, stronger, base, swaps: string[] }`, or null when
+  nothing can be changed. Names only. `base` is the recipe's largest pour of a base spirit. `swaps` are the other kinds of
+  spirit in stock in Bar Assistant, without the ones whose bottles are all counted as finished: at most 3 of a kind, 12 in total.
+- **Alcohol-free drinks** (no spirit, liqueur or wine, or tagged as a mocktail) never offer strength or a base. Less sweet
+  needs something sweet in the recipe.
+- **Ordering:** a menu item in `POST /rounds` takes `options: { sweet?: 'less', strength?: 'lighter'|'stronger', base?: <name from swaps> }`.
+  It is checked against what is offered at that moment. Not offered: 409 `option_unavailable` with `items` and `names`, and the
+  whole round is refused. Leaving `options` out works as before.
+- **Items** carry `options: { sweet, strength, base: { name, from } | null } | null`, and ntfy says
+  `Final Ward (less sweet, Vida Mezcal instead of Rye)`.
+- **Stock:** a swapped base comes out of the bottle linked to that ingredient, never out of the one it replaced. Stronger, lighter
+  and less sweet count as the recipe is written, because nobody measures those.
+- **Owner:** `GET /options` lists tonight's menu with its switches. `POST /options { cocktail_id, on }` switches one drink;
+  `cocktail_id: "*"` switches the whole menu, which is the quickest way out if options get in the way on a busy night.
+- The shelf is read from Bar Assistant at most every 5 minutes and kept in KV. Trouble there only hides swaps, never the menu.
+
+Deploy order: migration 0009, then the Worker, then the site. Going back to the Worker before it is safe: it ignores the column.
 
 ## Cocktail photos
 

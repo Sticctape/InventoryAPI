@@ -1,0 +1,265 @@
+// Drink options: a guest can ask for a menu drink less sweet, stronger or lighter, or with another base spirit.
+//
+// What a drink offers is worked out here from its recipe and the bar's shelf, sent along with GET /menu (names only),
+// and worked out again when a round comes in: anything that isn't offered at that moment is refused.
+import type { Env, Role } from './env';
+import { type Menu, type MenuItem, menu } from './menu';
+import { pourMl } from './stock';
+import { cleanText } from './text';
+import type { BottleType } from './unlock-engine';
+import { plain } from './unlock-engine';
+import { bottleType, ingredientPages } from './unlocks';
+import { type Cocktail, viewFor } from './views';
+
+/* eslint-disable @typescript-eslint/no-explicit-any */
+
+export const MAX_SWAPS = 12;
+const MAX_PER_KIND = 3;
+const BASE_NAME_MAX = 120;
+const SHELF_KEY = 'options:shelf';
+const SHELF_FRESH_MS = 5 * 60_000;
+const SHELF_KEEP_S = 7 * 24 * 3600;
+export const ALL_DRINKS = '*';
+
+/** What GET /menu says a drink can be changed to. `base` is the spirit a swap replaces. */
+export interface Offer { less_sweet: boolean; lighter: boolean; stronger: boolean; base: string | null; swaps: string[] }
+
+/** What a guest picked, as stored with the drink. */
+export interface DrinkOptions {
+  sweet: 'less' | null;
+  strength: 'lighter' | 'stronger' | null;
+  swap: { id: number; name: string; from: string } | null;
+}
+
+// ---------------------------------------------------------------------------
+// The shelf: every spirit, liqueur and wine Bar Assistant knows, and which are in stock
+// ---------------------------------------------------------------------------
+
+// First match wins, so "Cognac Finished Bourbon" is a bourbon. Close relatives are listed first when swapping.
+const KINDS: [kind: string, family: string, match: RegExp][] = [
+  ['bourbon', 'whiskey', /\bbourbon\b/],
+  ['rye', 'whiskey', /\brye\b/],
+  ['scotch', 'whiskey', /\bscotch\b/],
+  ['mezcal', 'agave', /\bmezcals?\b/],
+  ['tequila', 'agave', /\btequilas?\b/],
+  ['gin', 'gin', /\b(gins?|genever)\b/],
+  ['vodka', 'vodka', /\bvodkas?\b/],
+  ['rum', 'rum', /\b(rums?|cachaca)\b/],
+  ['brandy', 'brandy', /\b(brandy|brandies|cognac|armagnac|calvados|pisco|grappa)\b/],
+  ['whiskey', 'whiskey', /\b(whiske?y|whiskeys|whiskies)\b/],
+];
+const familyOf = (kind: string) => KINDS.find(k => k[0] === kind)?.[1];
+const FLAVORED = /\b(cream|sloe|cherry|apricot|peach|blackberry|coffee)\b/; // sold as gin or brandy, poured as a liqueur
+const NO_ALCOHOL = /\b(non alcoholic|alcohol free|zero proof|mocktails?|virgin)\b/;
+const SWEET = /\b(syrups?|sugar|honey|agave|nectar|maple|grenadine|orgeat|falernum|cordial|cream of coconut|coco lopez|jam|marmalade|cola|tonic|lemonade|ginger beer|ginger ale|sweet vermouth|creme de|curacao|triple sec|cointreau|maraschino|pineapple juice|orange juice|apple juice|cider)\b/;
+
+export interface Shelved {
+  id: number;
+  name: string;
+  type: BottleType;
+  /** Set for a base spirit. */
+  kind: string | null;
+  in_stock: boolean;
+  /** "Gin" while a real gin is in stock too: the bottle is offered, not its category. */
+  category: boolean;
+}
+
+const spiritKind = (name: string, above: string[], type: BottleType) => {
+  if (type !== 'spirit' || FLAVORED.test(plain(name))) return null;
+  for (const text of [plain(name), plain(above.join(' '))]) {
+    const hit = KINDS.find(k => k[2].test(text));
+    if (hit) return hit[0];
+  }
+  return null;
+};
+
+const typeOf = (name: string, above: string[], strength: number): BottleType =>
+  (NO_ALCOHOL.test(plain(name)) ? 'other' : bottleType(name, above, strength));
+
+export function buildShelf(ingredients: any[]): Shelved[] {
+  const names = new Map<number, string>(ingredients.map(i => [Number(i.id), String(i.name)]));
+  const above = (i: any) => (String(i.materialized_path ?? '').match(/\d+/g) ?? []).map(Number).filter(a => a !== Number(i.id));
+  const parents = new Set(ingredients.filter(i => i.in_bar_shelf).flatMap(above));
+  return ingredients.map(i => {
+    const up = above(i).map(a => names.get(a) ?? '');
+    const type = typeOf(String(i.name), up, Number(i.strength ?? 0));
+    return {
+      id: Number(i.id), name: String(i.name), type, kind: spiritKind(String(i.name), up, type),
+      in_stock: Boolean(i.in_bar_shelf), category: parents.has(Number(i.id)),
+    };
+  }).filter(i => i.type !== 'other' && i.type !== 'bitters');
+}
+
+/** Never throws: with the homelab down it is the last copy, and with none at all no swaps are offered. */
+async function shelf(env: Env): Promise<Shelved[]> {
+  const raw = await env.CACHE.get(SHELF_KEY);
+  const copy = raw ? JSON.parse(raw) as { at: number; list: Shelved[] } : null;
+  if (copy && Date.now() - copy.at < SHELF_FRESH_MS) return copy.list;
+  try {
+    const list = buildShelf(await ingredientPages(env));
+    await env.CACHE.put(SHELF_KEY, JSON.stringify({ at: Date.now(), list }), { expirationTtl: SHELF_KEEP_S });
+    return list;
+  } catch (err) {
+    console.error('Reading the shelf for drink options failed', err);
+    return copy?.list ?? [];
+  }
+}
+
+/** Ingredients whose every bottle is counted as finished, whatever Bar Assistant still says. */
+async function finished(env: Env): Promise<Set<number>> {
+  const r = await env.DB.prepare(
+    `SELECT ingredient_id AS id FROM bottles WHERE ingredient_id IS NOT NULL
+     GROUP BY ingredient_id HAVING COUNT(*) = SUM(level_ml = 0 AND spares = 0)`,
+  ).all<{ id: number }>();
+  return new Set(r.results.map(x => x.id));
+}
+
+// ---------------------------------------------------------------------------
+// What a drink offers
+// ---------------------------------------------------------------------------
+
+/** `c` is the full recipe, with amounts. Null when nothing about the drink can be changed. */
+export function offerFor(c: Cocktail, bottles: Shelved[]): Offer | null {
+  const known = new Map(bottles.map(b => [plain(b.name), b]));
+  const lines = c.ingredients.filter(i => !i.optional).map(i => {
+    const b = known.get(plain(i.name));
+    const type = b?.type ?? typeOf(i.name, [], 0);
+    return { ...i, type, kind: b ? b.kind : spiritKind(i.name, [], type), ml: pourMl(i.amount, i.units) };
+  });
+  const less_sweet = lines.some(l => l.type === 'liqueur' || SWEET.test(plain(l.name)));
+  const alcohol = !c.tags.some(t => NO_ALCOHOL.test(plain(t))) && lines.some(l => ['spirit', 'liqueur', 'wine'].includes(l.type));
+  if (!alcohol) return less_sweet ? { less_sweet, lighter: false, stronger: false, base: null, swaps: [] } : null;
+
+  // The spirit there is most of; the first one when it's a tie.
+  const base = lines.filter(l => l.kind && l.ml > 0).reduce<typeof lines[number] | null>((a, l) => (a && a.ml >= l.ml ? a : l), null);
+  const swaps = base ? swapsFor(base.kind!, new Set(c.ingredients.map(i => plain(i.name))), bottles) : [];
+  return { less_sweet, lighter: true, stronger: true, base: swaps.length ? base!.name : null, swaps };
+}
+
+function swapsFor(kind: string, used: Set<string>, bottles: Shelved[]): string[] {
+  const order = (b: Shelved) => (familyOf(b.kind!) === familyOf(kind) ? 0 : KINDS.length) + KINDS.findIndex(k => k[0] === b.kind);
+  const perKind = new Map<string, number>();
+  return bottles
+    .filter(b => b.kind && b.kind !== kind && b.in_stock && !b.category && !used.has(plain(b.name)))
+    .sort((a, b) => order(a) - order(b) || a.name.localeCompare(b.name))
+    .filter(b => {
+      const n = (perKind.get(b.kind!) ?? 0) + 1;
+      perKind.set(b.kind!, n);
+      return n <= MAX_PER_KIND;
+    })
+    .slice(0, MAX_SWAPS).map(b => b.name);
+}
+
+const inBar = async (env: Env) => {
+  const [list, out] = await Promise.all([shelf(env), finished(env)]);
+  return list.map(b => (out.has(b.id) ? { ...b, in_stock: false } : b));
+};
+
+export const switchedOff = async (env: Env) =>
+  new Set((await env.DB.prepare('SELECT cocktail_id AS id FROM options_off').all<{ id: string }>()).results.map(x => x.id));
+
+export async function switchOptions(env: Env, cocktailId: string, on: boolean): Promise<void> {
+  await (on
+    ? env.DB.prepare('DELETE FROM options_off WHERE cocktail_id = ?').bind(cocktailId)
+    : env.DB.prepare('INSERT INTO options_off (cocktail_id, created_at) VALUES (?, ?) ON CONFLICT DO NOTHING').bind(cocktailId, new Date().toISOString())
+  ).run();
+}
+
+/** Tonight's menu for a role, each drink with what it offers. */
+export const menuWithOptions = async (env: Env, who: Role | null) => withOptions(env, await menu(env, 'owner'), who);
+
+/** `full` is a menu as the owner sees it: what a drink offers depends on its amounts. The menu comes first, so trouble
+ *  here only hides the options. */
+export async function withOptions(env: Env, full: Menu, who: Role | null): Promise<Menu> {
+  let offer: (i: MenuItem) => Offer | null = () => null;
+  try {
+    const off = await switchedOff(env);
+    if (!off.has(ALL_DRINKS)) {
+      const bottles = await inBar(env);
+      offer = i => (i.cocktail && !off.has(String(i.id)) ? offerFor(i.cocktail, bottles) : null);
+    }
+  } catch (err) {
+    console.error('Working out drink options failed', err);
+  }
+  return {
+    ...full,
+    categories: full.categories.map(cat => ({
+      ...cat, items: cat.items.map(i => ({ ...i, options: offer(i), cocktail: i.cocktail && viewFor(i.cocktail, who) })),
+    })),
+  };
+}
+
+/** The owner's page: what every drink on tonight's menu offers when it is switched on. */
+export async function optionsEditor(env: Env) {
+  const [m, off, bottles] = await Promise.all([menu(env, 'owner'), switchedOff(env), inBar(env)]);
+  return {
+    on: !off.has(ALL_DRINKS),
+    party: m.party && { name: m.party.name },
+    categories: m.categories.map(cat => ({
+      name: cat.name,
+      items: cat.items.filter(i => i.cocktail).map(i => ({
+        id: String(i.id), slug: i.slug, name: i.name, thumb: i.cocktail!.thumb, on: !off.has(String(i.id)), offer: offerFor(i.cocktail!, bottles),
+      })),
+    })).filter(cat => cat.items.length),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Orders
+// ---------------------------------------------------------------------------
+
+/** The options of one drink in POST /rounds: { sweet?, strength?, base? }. A string says what is wrong with them. */
+export function parseOptions(raw: any): DrinkOptions | null | string {
+  if (raw === undefined || raw === null) return null;
+  if (typeof raw !== 'object' || Array.isArray(raw)) return 'options are invalid';
+  if (Object.keys(raw).some(k => !['sweet', 'strength', 'base'].includes(k))) return 'unknown option';
+  const { sweet = null, strength = null, base = null } = raw;
+  if (sweet !== null && sweet !== 'less') return 'unknown sweetness';
+  if (strength !== null && strength !== 'lighter' && strength !== 'stronger') return 'unknown strength';
+  const name = cleanText(base, BASE_NAME_MAX);
+  if (base !== null && !name) return 'unknown base spirit';
+  if (!sweet && !strength && !name) return null;
+  return { sweet, strength, swap: name ? { id: 0, name, from: '' } : null }; // resolveOptions fills in the bottle
+}
+
+/** Checks one drink's options against what it offers right now. Null: at least one of them isn't offered. */
+function resolve(o: DrinkOptions, offer: Offer | null, bottles: Shelved[]): DrinkOptions | null {
+  if (!offer || (o.sweet && !offer.less_sweet) || (o.strength && !offer[o.strength])) return null;
+  if (!o.swap) return o;
+  const name = offer.swaps.find(s => s === o.swap!.name);
+  const bottle = name && bottles.find(b => b.name === name && b.in_stock && b.kind);
+  return bottle ? { ...o, swap: { id: bottle.id, name: bottle.name, from: offer.base! } } : null;
+}
+
+/** Fills in the options of a round's drinks. Returns the positions of the ones that ask for something not offered. */
+export async function resolveOptions(
+  env: Env, items: { cocktail_slug: string | null; options: DrinkOptions | null }[], available: Map<string, MenuItem>,
+): Promise<number[]> {
+  if (!items.some(i => i.options)) return [];
+  const [off, bottles] = await Promise.all([switchedOff(env), inBar(env)]);
+  const bad: number[] = [];
+  items.forEach((it, n) => {
+    if (!it.options) return;
+    const m = available.get(it.cocktail_slug!);
+    const on = m?.cocktail && !off.has(ALL_DRINKS) && !off.has(String(m.id));
+    const picked = resolve(it.options, on ? offerFor(m.cocktail!, bottles) : null, bottles);
+    if (picked) it.options = picked;
+    else bad.push(n);
+  });
+  return bad;
+}
+
+export function parseStored(json: string | null | undefined): DrinkOptions | null {
+  if (!json) return null;
+  try { return JSON.parse(json) as DrinkOptions; } catch { return null; }
+}
+
+/** What clients get to see: names, not Bar Assistant ids. */
+export const optionsView = (o: DrinkOptions | null) =>
+  o && { sweet: o.sweet, strength: o.strength, base: o.swap && { name: o.swap.name, from: o.swap.from } };
+export type OptionsView = ReturnType<typeof optionsView>;
+
+/** "less sweet, stronger, Bulleit Bourbon instead of Rye" */
+export const optionsText = (o: OptionsView) => (o ? [
+  o.sweet && 'less sweet', o.strength, o.base && `${o.base.name} instead of ${o.base.from}`,
+].filter(Boolean).join(', ') : '');
