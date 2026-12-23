@@ -19,6 +19,7 @@ import { registerCreatorRoutes } from './creator';
 import { registerFeaturedRoutes } from './featured';
 import { registerBottleRoutes } from './bottle-routes';
 import { registerPartyRoutes } from './party-routes';
+import { registerShoppingRoutes } from './shopping';
 import { registerUnlockRoutes } from './unlocks';
 import { withSecurityHeaders } from './security';
 import { cleanOptional, cleanText } from './text';
@@ -478,5 +479,6 @@ registerFeaturedRoutes(app);
 registerPartyRoutes(app);
 registerBottleRoutes(app);
 registerUnlockRoutes(app);
+registerShoppingRoutes(app);
 
 app.notFound(c => c.json({ error: 'Not found' }, 404));

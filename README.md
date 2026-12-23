@@ -368,7 +368,7 @@ is, unopened spares and a photo. Bar Assistant still decides which ingredients a
 | GET | `/bottle-photos/<id>-<version>` | public | from R2 (`bottles/` in `streeter-photos`); a new photo gets a new URL |
 | GET | `/bottles` | owner | `{ bottles, stock_checked, can_mark, ba_url }` |
 | GET | `/bottles/ingredients` | owner | what a bottle can link to: `{ ingredients: [{ id, name }] }` |
-| POST | `/bottles` | owner | `{ brand, name, kind, size_ml, level?, style?, abv?, spares?, listed?, ingredient_id?, price_cents?, bought_on?, upc?, notes? }` -> 201 `{ bottle }` |
+| POST | `/bottles` | owner | `{ brand, name, kind, size_ml, level?, style?, abv?, spares?, listed?, ingredient_id?, price_cents?, bought_on?, upc?, notes?, target? }` -> 201 `{ bottle }` |
 | PATCH | `/bottles/:id` | owner | `{ version, ...fields }`; 409 `stale`. Correcting the size keeps the fill |
 | DELETE | `/bottles/:id` | owner | takes its photo along |
 | POST | `/bottles/:id/level` | owner | `{ level }` in quarters 0-4, or `{ open_spare: true }` on an empty bottle (409 `no_spare`) |
@@ -410,6 +410,30 @@ Which bottle adds the most cocktails, for the site's `/next-bottle/`. Two lists 
 - `groceries=1` counts a drink that also needs juice, dairy or herbs, and lists those in `pick_up`.
 
 Deploy: migration 0013 first (it only adds a table; `/unlocks` reads it), then `npm run deploy`, then the site.
+
+## Shopping list
+
+What to buy for the bar, for the site's `/shopping/`. Owner only, and it never needs Bar Assistant. Data: `bottles.target`,
+`shopping_items` and `shopping_bought` (migration 0007).
+
+| Method | Path | Notes |
+| --- | --- | --- |
+| GET | `/shopping` | `{ lines, bought, bottles }`: the list in store order, the last day's purchases, and every bottle's `have` and `target` |
+| POST | `/shopping` | `{ label, qty?, section?, note?, ingredient_id? }` -> the list plus `{ line, already }`. The same thing is only added once |
+| PATCH | `/shopping/:line` | `{ qty?, note?, label?, section? }`; a bottle keeps its own name and section |
+| DELETE | `/shopping/:line` | takes it off. A bottle below its target stays off for a week |
+| POST | `/shopping/targets` | `{ ids, target }`: how many of these bottles to keep on hand (0-24, null = don't watch) |
+| POST | `/shopping/bought` | `{ op, line, qty? }`. `op` is a random id from the phone, resent with every retry, so one tap counts once |
+| DELETE | `/shopping/bought/:op` | undo. 409 `edited` when the new bottle was filled in since |
+
+- **Low bottles are never stored**, they are worked out on every read (`shortBy` in `src/bottles.ts`): below target means on
+  the list, once, until the shelf is back up. The open bottle counts until it is down to a quarter; an uncounted one counts.
+- **Bought** adds unopened spares, or a full open bottle when nothing was left. A spirit, liqueur, wine or bitters without a
+  record becomes a new 750 ml bottle, off the public shelf until its details are filled in. Groceries just leave the list.
+- Every write answers with the whole list.
+
+Deploy: `npx wrangler d1 migrations apply streeter-api --remote` (0007 adds a column and two tables) before `npm run deploy`,
+then the site.
 
 ## Setup (first time)
 

@@ -186,6 +186,11 @@ await check('Bottle shelf: no prices, levels or notes, bottle list is owner only
   }
   return `${shelf.json.bottles.length} bottles, ${withPhoto.length} with a photo`;
 });
+await check('Shopping list: owner only', async () => {
+  const r = await call('/shopping');
+  expect(r.status === 401, `status ${r.status} without a login`);
+  return '401';
+});
 await check('Bad password is refused', async () => {
   const r = await call('/login', { method: 'POST', body: { password: 'definitely-not-the-password' } });
   expect(r.status === 401, `status ${r.status}`);
