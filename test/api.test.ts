@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { app } from '../src/app';
-import { makeEnv, mockBa } from './helpers';
+import { fromBa } from '../src/views';
+import { SPEC_COCKTAIL, makeEnv, mockBa } from './helpers';
 import type { Env } from '../src/env';
 
 const O = 'https://streeter.cc';
@@ -63,6 +64,7 @@ describe('Bar Assistant reads', () => {
       expect(body.instructions).toBeUndefined();
       expect(body.glass).toBeUndefined();
       expect(JSON.stringify(body)).not.toContain('22.5');
+      expect(JSON.stringify(body)).not.toContain('dilution');
       expect(body.ingredients).toEqual([{ name: 'Rye', optional: false }, { name: 'Green Chartreuse', optional: false }]);
     }
     const r = await call('GET', '/cocktails/final-ward-1');
@@ -76,6 +78,19 @@ describe('Bar Assistant reads', () => {
     expect(body.instructions).toBe('Shake hard.');
     expect(body.ingredients[0].amount).toBe(22.5);
     expect(r.headers.get('Cache-Control')).toBe('private, no-store');
+  });
+
+  it('gives the method dilution to spec roles only, on every route that returns cocktails', async () => {
+    const find = async (path: string, token?: string) => JSON.stringify(await (await call('GET', path, undefined, token)).json());
+    const paths = ['/cocktails/final-ward-1', '/cocktails', '/menu'];
+    const guest = await login('cus');
+    for (const path of paths) {
+      expect(await find(path)).not.toContain('dilution');
+      expect(await find(path, guest.token)).not.toContain('dilution');
+      for (const pw of ['frd', 'stf', 'own']) {
+        expect(await find(path, (await login(pw)).token)).toContain('"dilution_percentage":25');
+      }
+    }
   });
 
   it('builds the menu and the cocktail list', async () => {
@@ -165,5 +180,16 @@ describe('orders', () => {
     await call('POST', '/bar/open', undefined, owner);
     for (let i = 0; i < 3; i++) expect((await call('POST', '/orders', { name: 'A', cocktail: 'final-ward-1' }, guest)).status).toBe(201);
     expect((await call('POST', '/orders', { name: 'A', cocktail: 'final-ward-1' }, guest)).status).toBe(429);
+  });
+});
+
+describe('fromBa dilution', () => {
+  it('passes a sane percentage and nulls anything else', () => {
+    const at = (method: unknown) => fromBa({ ...SPEC_COCKTAIL, method }).dilution_percentage;
+    expect(at({ name: 'Build', dilution_percentage: 0 })).toBe(0);
+    expect(at({ name: 'Shake', dilution_percentage: 25 })).toBe(25);
+    for (const bad of [null, 'Shake', { name: 'Shake' }, { dilution_percentage: '25' }, { dilution_percentage: -5 }, { dilution_percentage: 400 }]) {
+      expect(at(bad)).toBeNull();
+    }
   });
 });
