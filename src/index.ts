@@ -1,6 +1,7 @@
 // Worker entry point. Keep this module's exports to the default handler and Durable Object classes:
 // workerd refuses to start if the entry module exports anything else (constants, helpers).
 import { app, handleQueueSocket } from './app';
+import { BOTTLE_PHOTO_PREFIX, handleBottlePhoto } from './bottle-photos';
 import type { Env } from './env';
 import { runScheduled } from './cron';
 import { PHOTO_PREFIX, handlePhoto } from './photos';
@@ -17,6 +18,7 @@ export default {
     // Photos are public, cookie-less and cacheable: outside Hono so no CORS/auth/Vary headers apply.
     // Their own stricter CSP is kept.
     if (pathname.startsWith(PHOTO_PREFIX)) return withSecurityHeaders(await handlePhoto(req, env, ctx));
+    if (pathname.startsWith(BOTTLE_PHOTO_PREFIX)) return withSecurityHeaders(await handleBottlePhoto(req, env, ctx));
     return app.fetch(req, env, ctx); // the app adds the headers itself (src/app.ts middleware)
   },
   // Crons (see src/cron.ts): every 5 min the POS jobs (auto-complete Ready, auto-close idle nights);

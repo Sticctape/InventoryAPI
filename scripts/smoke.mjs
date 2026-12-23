@@ -155,6 +155,22 @@ await check('Party menus: live party on /bar, unknown party is 404, list is owne
   expect(list.status === 401, `party list returned ${list.status} without a login`);
   return bar.json.party ? `live: ${bar.json.party.name}` : 'no live party';
 });
+await check('Bottle shelf: no prices, levels or notes, bottle list is owner only', async () => {
+  const shelf = await call('/shelf');
+  expect(shelf.status === 200 && Array.isArray(shelf.json?.bottles), `shelf returned ${shelf.status}`);
+  const allowed = new Set(['brand', 'name', 'kind', 'style', 'abv', 'photo']);
+  const extra = shelf.json.bottles.flatMap(b => Object.keys(b)).find(k => !allowed.has(k));
+  expect(!extra, `the public shelf carries "${extra}"`);
+  const list = await call('/bottles');
+  expect(list.status === 401, `bottle list returned ${list.status} without a login`);
+  const withPhoto = shelf.json.bottles.filter(b => b.photo);
+  if (withPhoto[0]) {
+    const res = await fetch(`${new URL(BASE).origin}${withPhoto[0].photo}`);
+    expect(res.status === 200 && (res.headers.get('content-type') ?? '').startsWith('image/'), `photo returned ${res.status}`);
+    await res.arrayBuffer();
+  }
+  return `${shelf.json.bottles.length} bottles, ${withPhoto.length} with a photo`;
+});
 await check('Bad password is refused', async () => {
   const r = await call('/login', { method: 'POST', body: { password: 'definitely-not-the-password' } });
   expect(r.status === 401, `status ${r.status}`);
