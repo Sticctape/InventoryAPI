@@ -4,7 +4,7 @@
 // D1 batch (one transaction), with its audit row inserted under the same condition first. Whoever
 // writes second changes nothing and is told so (stale / in_progress), so concurrent taps are safe.
 import type { Env, Role } from './env';
-import { newId } from './orders';
+import { newId } from './nights';
 import { type PartyInfo, livePartyInfo } from './parties';
 import { PIN_IP_WINDOW_MS, PIN_LOCK_WINDOW_MS, type TabRow, drinksTonight } from './tabs';
 
@@ -205,21 +205,14 @@ export async function countOpenItemsTonight(env: Env): Promise<number> {
 }
 
 // Closes every open night. Open items are cancelled ("Bar closed") or completed ("bar_closed").
-// Leftover legacy /orders of those nights are always cancelled ("Bar closed"): the old flow has no
-// "complete" and the deployed site would otherwise keep showing them as on the way.
-// Returns how many items changed. Items, legacy orders, their audit rows and the night close are one
-// transaction, so this is the only place a night is closed (no separate legacy close).
+// Returns how many items changed. Items, their audit rows and the night close are one transaction, so
+// this is the only place a night is closed.
 export async function closeNight(env: Env, mode: 'cancel' | 'complete', by: Actor, closedReason: string | null = null) {
   const at = isoNow();
   const to: ItemStatus = mode === 'cancel' ? 'cancelled' : 'completed';
   const reason = mode === 'cancel' ? 'Bar closed' : 'bar_closed';
   const where = `night_id IN (${OPEN_NIGHTS}) AND status IN ${OPEN_SQL}`;
-  const legacyWhere = `bar_session_id IN (${OPEN_NIGHTS}) AND status IN ('Received','Making','Ready')`;
   const res = await env.DB.batch([
-    env.DB.prepare(
-      `INSERT INTO order_events (order_id, from_status, to_status, at, by_role) SELECT id, status, 'Cancelled', ?, ? FROM orders WHERE ${legacyWhere}`,
-    ).bind(at, by),
-    env.DB.prepare(`UPDATE orders SET status = 'Cancelled', status_reason = 'Bar closed', updated_at = ? WHERE ${legacyWhere}`).bind(at),
     env.DB.prepare(`SELECT id, round_id, tab_id FROM items WHERE ${where}`),
     env.DB.prepare(
       `INSERT INTO item_events (item_id, from_status, to_status, by_role, reason, at) SELECT id, status, ?, ?, ?, ? FROM items WHERE ${where}`,
@@ -230,9 +223,8 @@ export async function closeNight(env: Env, mode: 'cancel' | 'complete', by: Acto
     ).bind(to, reason, at, at, to, at),
     env.DB.prepare('UPDATE bar_sessions SET closed_at = ?, closed_reason = ? WHERE closed_at IS NULL').bind(at, closedReason),
   ]);
-  const legacyCancelled = res[1]?.meta.changes ?? 0;
-  const changed = (res[2]?.results ?? []) as { id: string; round_id: string; tab_id: string }[];
-  return { affected: changed.length, legacyCancelled, mode, items: changed, roundIds: [...new Set(changed.map(r => r.round_id))] };
+  const changed = (res[0]?.results ?? []) as { id: string; round_id: string; tab_id: string }[];
+  return { affected: changed.length, mode, items: changed, roundIds: [...new Set(changed.map(r => r.round_id))] };
 }
 
 // ---------------------------------------------------------------------------
@@ -618,16 +610,14 @@ export async function autoCompleteReady(env: Env) {
 }
 
 // A night is idle when it was opened 4+ h ago and nothing happened since: no round, no item status
-// change, no open/pause/86 action, and no legacy order created or updated (the deployed site still
-// orders through /orders). Idle nights are closed and leftovers cancelled ("Bar closed").
+// change and no open/pause/86 action. Idle nights are closed and leftovers cancelled ("Bar closed").
 export async function isIdle(env: Env, night: NightRow): Promise<boolean> {
   const cutoff = isoAgo(AUTO_CLOSE_IDLE_MS);
   if (night.opened_at > cutoff) return false;
   if (night.last_activity_at && night.last_activity_at > cutoff) return false;
   const busy = await env.DB.prepare(
     `SELECT EXISTS (SELECT 1 FROM rounds WHERE night_id = ?1 AND created_at > ?2)
-         OR EXISTS (SELECT 1 FROM items WHERE night_id = ?1 AND status_at > ?2)
-         OR EXISTS (SELECT 1 FROM orders WHERE bar_session_id = ?1 AND (created_at > ?2 OR updated_at > ?2)) AS busy`,
+         OR EXISTS (SELECT 1 FROM items WHERE night_id = ?1 AND status_at > ?2) AS busy`,
   ).bind(night.id, cutoff).first<{ busy: number }>();
   return !busy?.busy;
 }

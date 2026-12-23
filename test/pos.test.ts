@@ -6,7 +6,7 @@ import { runPosCron, runScheduled, POS_CRON } from '../src/cron';
 import { STAFF_TRANSITIONS, type ItemStatus, applyStatus, reopens, staffTransitionError } from '../src/pos';
 import { BAR_CLOSED_PUSH, customSummary, itemPushPayload } from '../src/pos-notify';
 import { fakePrice } from '../src/receipt';
-import { openBar as openBarRow } from '../src/orders';
+import { openBar as openBarRow } from '../src/nights';
 import { csvCell, parseBound } from '../src/stats';
 import { PIN_ITERATIONS, TAB_CODE_ALPHABET, pinHash, pinIterations } from '../src/tabs';
 import { cleanText } from '../src/text';
@@ -150,7 +150,6 @@ describe('text sanitizing', () => {
     const tab = await json('POST', '/tabs', { name: fillers }, { token: guest });
     expect(tab.status).toBe(400);
     expect(tab.body.code).toBe('bad_request');
-    expect((await json('POST', '/orders', { name: fillers, cocktail: SLUG }, { token: guest })).status).toBe(400);
   });
 });
 
@@ -547,18 +546,15 @@ describe('item status machine', () => {
 });
 
 describe('queue and bar', () => {
-  it('serves the legacy /queue shape unless v=2 or X-POS: 2', async () => {
+  it('serves the queue to staff, with or without ?v=2', async () => {
     await openBar();
-    const legacy = (await json('GET', '/queue', undefined, { token: staff })).body;
-    expect(legacy).toMatchObject({ open: true, orders: { open: [], done: [] } });
-    const v2 = (await json('GET', '/queue', undefined, { token: staff, headers: { 'X-POS': '2' } })).body;
-    expect(Object.keys(v2).sort()).toEqual(['bar', 'done', 'open']);
-    // A signed-in guest is 403 (not a dead login) on v2 and legacy alike; no login is 401.
+    for (const path of ['/queue', '/queue?v=2']) {
+      expect(Object.keys((await json('GET', path, undefined, { token: staff })).body).sort()).toEqual(['bar', 'done', 'open']);
+    }
+    // A signed-in guest is 403 (not a dead login); no login is 401.
     expect((await json('GET', '/queue?v=2', undefined, { token: guest })).body).toMatchObject({ code: 'forbidden' });
     expect((await json('GET', '/queue?v=2', undefined, { token: guest })).status).toBe(403);
     expect((await json('GET', '/queue?v=2')).status).toBe(401);
-    expect((await json('GET', '/queue', undefined, { token: guest })).status).toBe(403); // legacy too: 403 keeps the guest signed in
-    expect((await json('GET', '/queue')).status).toBe(401);
     const bar = (await json('GET', '/bar')).body;
     expect(bar).toMatchObject({ name: 'Streeters', open: true, paused: false, pause_message: null, eighty_six: [] });
     expect(bar.night_id).toMatch(/^[A-F0-9]{16}$/);
@@ -574,7 +570,7 @@ describe('queue and bar', () => {
     expect(r.headers.get('Access-Control-Allow-Headers')).toContain('Idempotency-Key');
   });
 
-  it('close: legacy (no body) cancels, JSON without a choice asks, complete/cancel apply', async () => {
+  it('close: no body cancels, JSON without a choice asks, complete/cancel apply', async () => {
     await openBar();
     const { key } = await newTab(guest);
     await order(guest, key, [menuItem(), menuItem()]);
@@ -588,8 +584,8 @@ describe('queue and bar', () => {
 
     await openBar();
     await order(guest, key, [menuItem()]);
-    const legacy = await json('POST', '/bar/close', undefined, { token: staff, rawBody: '' });
-    expect(legacy.body).toEqual({ open: false, affected: 1 });
+    const bare = await json('POST', '/bar/close', undefined, { token: staff, rawBody: '' });
+    expect(bare.body).toEqual({ open: false, affected: 1 });
     expect(raw().prepare("SELECT status, status_reason FROM items WHERE status = 'cancelled'").all()).toEqual([{ status: 'cancelled', status_reason: 'Bar closed' }]);
     expect((await json('POST', '/bar/close', {}, { token: staff })).body).toEqual({ open: false, affected: 0 });
 
@@ -843,66 +839,6 @@ describe('review fixes', () => {
   const status = (id: string, s: string, version: number, extra: Record<string, unknown> = {}) =>
     json('POST', `/items/${id}/status`, { status: s, version, ...extra }, { token: staff });
   const subCount = () => (raw().prepare('SELECT COUNT(*) AS n FROM push_subscriptions').get() as any).n as number;
-
-  it('auto-close counts legacy /orders activity; legacy orders honour pause and 86', async () => {
-    await openBar();
-    const fiveHoursAgo = new Date(Date.now() - 5 * 3600_000).toISOString();
-    raw().prepare('UPDATE bar_sessions SET opened_at = ?, last_activity_at = ?').run(fiveHoursAgo, fiveHoursAgo);
-    expect((await call('POST', '/orders', { name: 'Al', cocktail: SLUG }, { token: guest })).status).toBe(201);
-    expect((await runPosCron(env)).auto_closed).toBe(false); // only a legacy order, but it is recent
-    raw().prepare('UPDATE orders SET created_at = ?, updated_at = ?').run(fiveHoursAgo, fiveHoursAgo);
-    expect((await runPosCron(env)).auto_closed).toBe(true);
-
-    await openBar();
-    await json('POST', '/bar/pause', { paused: true, message: 'Ice run, 5 min' }, { token: staff });
-    const paused = await json('POST', '/orders', { name: 'Al', cocktail: SLUG }, { token: guest });
-    expect(paused.status).toBe(409);
-    expect(paused.body).toMatchObject({ error: 'Ice run, 5 min', code: 'paused' });
-    await json('POST', '/bar/pause', { paused: false }, { token: staff });
-    await json('POST', '/menu/86', { slug: SLUG, out: true }, { token: staff });
-    const out = await json('POST', '/orders', { name: 'Al', cocktail: SLUG }, { token: guest });
-    expect(out.status).toBe(409);
-    expect(out.body.code).toBe('unavailable');
-  });
-
-  it('legacy /orders sanitize name, notes and staff reason like POS v2', async () => {
-    await openBar();
-    const r = await json('POST', '/orders', { name: ' A\u202El\u00AD\u200B ', cocktail: SLUG, notes: `no\nice\u{E0041}${'x'.repeat(200)}` }, { token: guest });
-    expect(r.status).toBe(201);
-    expect(r.body.guest_name).toBe('A l');
-    expect(r.body.notes.startsWith('no ice x')).toBe(true);
-    expect(Array.from(r.body.notes as string)).toHaveLength(120);
-    const d = await json('POST', `/orders/${r.body.id}/status`, { status: 'Declined', reason: '\u3164\u3164' }, { token: staff });
-    expect(d.body).toMatchObject({ status: 'Declined', status_reason: null });
-    const d2 = await json('POST', `/orders/${r.body.id}/status`, { status: 'Declined', reason: 'Out\u2066 of rye\r\n' }, { token: staff });
-    expect(d2.body.status_reason).toBe('Out of rye');
-  });
-
-  it('closing the bar (staff or auto) cancels leftover legacy orders, once, in every mode', async () => {
-    await openBar();
-    const a = (await json('POST', '/orders', { name: 'Al', cocktail: SLUG }, { token: guest })).body;
-    const b = (await json('POST', '/orders', { name: 'Bo', cocktail: SLUG }, { token: guest })).body;
-    await json('POST', `/orders/${b.id}/status`, { status: 'Picked Up' }, { token: staff });
-    const closed = await json('POST', '/bar/close', { open_items: 'complete' }, { token: staff });
-    expect(closed.body).toEqual({ open: false, affected: 0 });
-    expect((await json('GET', `/orders/${a.id}`, undefined, { token: guest })).body).toMatchObject({ status: 'Cancelled', status_reason: 'Bar closed' });
-    expect((await json('GET', `/orders/${b.id}`, undefined, { token: guest })).body.status).toBe('Picked Up');
-    const events = raw().prepare('SELECT from_status, to_status, by_role FROM order_events WHERE order_id = ? ORDER BY rowid').all(a.id);
-    expect(events).toEqual([
-      { from_status: null, to_status: 'Received', by_role: 'customer' },
-      { from_status: 'Received', to_status: 'Cancelled', by_role: 'staff' },
-    ]);
-    expect((raw().prepare('SELECT COUNT(*) AS n FROM bar_sessions WHERE closed_at IS NULL').get() as any).n).toBe(0);
-
-    // Auto-close by the cron does the same.
-    await openBar();
-    const c = (await json('POST', '/orders', { name: 'Cy', cocktail: SLUG }, { token: guest })).body;
-    const old = new Date(Date.now() - 5 * 3600_000).toISOString();
-    raw().prepare('UPDATE bar_sessions SET opened_at = ?, last_activity_at = ? WHERE closed_at IS NULL').run(old, old);
-    raw().prepare('UPDATE orders SET created_at = ?, updated_at = ?').run(old, old);
-    expect((await runPosCron(env)).auto_closed).toBe(true);
-    expect((raw().prepare('SELECT status, status_reason FROM orders WHERE id = ?').get(c.id) as any)).toEqual({ status: 'Cancelled', status_reason: 'Bar closed' });
-  });
 
   it('a same-key replay of a custom round gets the round, never a refusal, and skips the limiter', async () => {
     await openBar();

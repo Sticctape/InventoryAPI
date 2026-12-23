@@ -1,5 +1,5 @@
 # streeter-api: the single edge API for streeter.cc (Phase 2).
-# Serves https://streeter.cc/api/v2/* alongside the legacy streeter-pos routes until Phase 3 cuts over.
+# Serves https://streeter.cc/api/v2/*.
 name = "streeter-api"
 main = "src/index.ts"
 compatibility_date = "2025-12-01"
@@ -17,11 +17,11 @@ BA_UI_URL = "https://bar.streeter.cc"  # Bar Assistant pages the owner is linked
 BA_DRAFT_BAR = "2"  # Bar Assistant bar that saved custom drinks go to (2 = Bar Back, not public)
 
 # Secrets (`npx wrangler secret put <NAME>`):
-#   JWT_SECRET                                  shared with streeter-pos and inventory
+#   JWT_SECRET                                  signs the login tokens; changing it signs everyone out
 #   OWNER_PASSWORD, STAFF_PASSWORD, FRIEND_PASSWORD, CUSTOMER_PASSWORD
 #   BA_TOKEN                                    Bar Assistant PAT: cocktails.read, ingredients.read, bars.read, menu.read
 #   BA_ACCESS_CLIENT_ID, BA_ACCESS_CLIENT_SECRET optional, only if bar-api is ever put behind Access
-# Optional: OWNER_/STAFF_/FRIEND_/CUSTOMER_TOKEN_VERSION (must match streeter-pos)
+# Optional: OWNER_/STAFF_/FRIEND_/CUSTOMER_TOKEN_VERSION
 # Optional (Phase 4):
 #   NTFY_URL                                    full ntfy topic URL. A secret, not a var: on ntfy.sh the
 #                                               topic name is the only thing protecting the alerts

@@ -3,7 +3,7 @@
 import { COCKTAIL_INCLUDES, baGet, barCocktailsByIds } from './ba';
 import type { Env, Role } from './env';
 import type { Menu } from './menu';
-import { newId } from './orders';
+import { newId } from './nights';
 import { cleanOptional, cleanText } from './text';
 import { type Cocktail, fromBa, viewFor } from './views';
 

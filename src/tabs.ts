@@ -3,7 +3,7 @@
 //   - code: 4 chars shown as "#K7QD"; with an optional 4-digit PIN it recovers the tab on a new device.
 import { b64url, sha256Hex } from './auth';
 import type { Env } from './env';
-import { newId } from './orders';
+import { newId } from './nights';
 
 export const TAB_CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; // no 0 O 1 I L
 export const TAB_NAME_MAX = 40;

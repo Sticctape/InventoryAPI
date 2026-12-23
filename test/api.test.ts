@@ -133,53 +133,20 @@ describe('Bar Assistant reads', () => {
   });
 });
 
-describe('orders', () => {
-  it('requires sign-in and an open bar', async () => {
-    expect((await call('POST', '/orders', { name: 'A', cocktail: 'final-ward-1' })).status).toBe(401);
-    const { token } = await login('cus');
-    expect((await call('POST', '/orders', { name: 'A', cocktail: 'final-ward-1' }, token)).status).toBe(409);
-  });
-
-  it('runs the full lifecycle', async () => {
+describe('bar', () => {
+  it('only staff can open it', async () => {
     const owner = (await login('own')).token;
     const guest = (await login('cus')).token;
-    const other = (await login('cus')).token;
     expect((await call('POST', '/bar/open', undefined, guest)).status).toBe(403);
     expect((await call('POST', '/bar/open')).status).toBe(401);
     expect((await call('POST', '/bar/open', undefined, owner)).status).toBe(200);
     expect(((await (await call('GET', '/bar')).json()) as any).open).toBe(true);
-
-    expect((await call('POST', '/orders', { name: 'A', cocktail: 'not-on-menu' }, guest)).status).toBe(400);
-    const created = await call('POST', '/orders', { name: '<b>Al</b>', cocktail: 'final-ward-1', notes: 'less sweet' }, guest);
-    expect(created.status).toBe(201);
-    const order = await created.json() as any;
-    expect(order.status).toBe('Received');
-    expect(order.session_hash).toBeUndefined();
-
-    expect((await call('GET', '/queue', undefined, guest)).status).toBe(403);
-    const q = await (await call('GET', '/queue', undefined, owner)).json() as any;
-    expect(q.orders.open).toHaveLength(1);
-
-    expect((await call('DELETE', `/orders/${order.id}`, undefined, other)).status).toBe(403);
-    expect(((await (await call('GET', '/orders/mine', undefined, guest)).json()) as any).orders).toHaveLength(1);
-
-    const making = await call('POST', `/orders/${order.id}/status`, { status: 'Making' }, owner);
-    expect(((await making.json()) as any).status).toBe('Making');
-    expect((await call('DELETE', `/orders/${order.id}`, undefined, guest)).status).toBe(409);
-    expect((await call('POST', `/orders/${order.id}/status`, { status: 'Bogus' }, owner)).status).toBe(400);
-    await call('POST', `/orders/${order.id}/status`, { status: 'Ready' }, owner);
-    expect(((await (await call('GET', `/orders/${order.id}`)).json()) as any).status).toBe('Ready');
-
-    expect((await call('POST', '/bar/close', undefined, owner)).status).toBe(200);
-    expect((await call('POST', '/orders', { name: 'A', cocktail: 'final-ward-1' }, guest)).status).toBe(409);
   });
 
-  it('caps open orders per guest', async () => {
+  it('no longer has the old /orders endpoints', async () => {
     const owner = (await login('own')).token;
-    const guest = (await login('cus')).token;
-    await call('POST', '/bar/open', undefined, owner);
-    for (let i = 0; i < 3; i++) expect((await call('POST', '/orders', { name: 'A', cocktail: 'final-ward-1' }, guest)).status).toBe(201);
-    expect((await call('POST', '/orders', { name: 'A', cocktail: 'final-ward-1' }, guest)).status).toBe(429);
+    expect((await call('POST', '/orders', { name: 'A', cocktail: 'final-ward-1' }, owner)).status).toBe(404);
+    expect((await call('GET', '/orders/mine', undefined, owner)).status).toBe(404);
   });
 });
 
