@@ -479,6 +479,24 @@ What to buy for the bar, for the site's `/shopping/`. Owner only, and it never n
 Deploy: `npx wrangler d1 migrations apply streeter-api --remote` (0007 adds a column and two tables) before `npm run deploy`,
 then the site.
 
+## Guest ratings
+
+Once a night (10:43 UTC, `src/ratings.ts`) guests' thumbs go to Bar Assistant as the rating of one member, "Guests". Bar
+Assistant keeps one rating per member per drink, so the owner's own ratings are never touched. The site's "Top rated" sort
+uses Bar Assistant's average, so guests count there as one member. No endpoint shows votes or ratings.
+
+- **Votes:** one per guest per drink, the thumb on the last one they rated. A drink ordered "for" someone counts as that
+  person's vote. The drink that was really made gets the vote. Banned tabs don't count.
+- **Rating:** from 3 votes on, the share of thumbs up maps to 1 to 5 in half steps. All up is 5, half is 3, none is 1. If
+  thumbs are taken back and fewer than 3 are left, the rating is removed.
+- **No sync log:** each run compares with what the member has in Bar Assistant now and writes only the differences (at most
+  30 a night). A failed night, or a restored Bar Assistant, fixes itself on the next run.
+- A drink deleted or renamed in Bar Assistant gets a new slug or none, so its old votes no longer count.
+
+Setup: in Bar Assistant, make a user "Guests" a member of bar 1 with the role **Guest**, which can rate but not add or change
+recipes. Create a token for it with `cocktails.read` and `cocktails.write` (the ability Bar Assistant asks for to rate), then
+`npx wrangler secret put BA_RATINGS_TOKEN`. Until then the job does nothing. To stop, delete the secret.
+
 ## Setup (first time)
 
 1. Install Node.js 22, then `npm install`.
