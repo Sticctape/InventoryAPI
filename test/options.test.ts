@@ -73,6 +73,10 @@ describe('a full shelf', () => {
     const shelf = ['Crown Royal Regal Apple Whisky', 'Tennessee Honey Whiskey', "Laird's Apple Brandy", 'Citadelle Gin'].map((name, i) => ing(300 + i, name));
     expect(offer([line(303, 'Citadelle Gin', 60)], {}, shelf)!.swaps).toEqual(["Laird's Apple Brandy"]);
   });
+  it('keeps the sipping scotch back', () => {
+    const shelf = ['Ardbeg 17 Year Scotch', 'Monkey Shoulder Scotch', 'Citadelle Gin'].map((name, i) => ing(310 + i, name));
+    expect(offer([line(312, 'Citadelle Gin', 60)], {}, shelf)!.swaps).toEqual(['Monkey Shoulder Scotch']);
+  });
   it('knows liqueurs by name', () => {
     expect(offer([line(99, 'Disaronno Amaretto', 45), line(20, 'Lemon juice', 20)])).toEqual({ less_sweet: true, lighter: true, stronger: true, base: null, swaps: [] });
   });
