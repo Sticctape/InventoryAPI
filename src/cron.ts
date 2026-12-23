@@ -4,13 +4,14 @@ import type { Env } from './env';
 import { autoCompleteReady, barState, closeNight, currentNight, getItem, isIdle, itemView, pruneOld } from './pos';
 import { emit, pushBarClosed } from './pos-notify';
 import { warmPhotos } from './photos';
+import { catchUpStock } from './stock';
 
 export const POS_CRON = '*/5 * * * *';
 export const PHOTO_CRON = '17 */6 * * *';
 
 export const AUTO_COMPLETE_EVENTS_MAX = 50;
 
-// Every 5 minutes: auto-complete forgotten Ready drinks, auto-close an idle bar night, prune.
+// Every 5 minutes: auto-complete forgotten Ready drinks, auto-close an idle bar night, prune, count missed pours.
 // Up to AUTO_COMPLETE_EVENTS_MAX auto-completed items are sent one by one; past that, one
 // queue.refresh tells every client to refetch instead of leaving the rest stale.
 export async function runPosCron(env: Env) {
@@ -33,6 +34,7 @@ export async function runPosCron(env: Env) {
     await pushBarClosed(env, res.items).catch(err => console.error('Push failed', err));
   }
   await pruneOld(env);
+  await catchUpStock(env).catch(err => console.error('Stock catch-up failed', err));
   return { auto_completed: completed.length, auto_closed: autoClosed, cancelled_at_close: closed };
 }
 

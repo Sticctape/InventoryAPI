@@ -93,6 +93,7 @@ export interface ItemRow {
   status_at: string;
   ready_at: string | null;
   completed_at: string | null;
+  poured: string | null; // what the bottles were counted down for (src/stock.ts); never sent to anyone
 }
 
 export interface CustomSpec {

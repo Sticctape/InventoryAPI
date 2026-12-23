@@ -87,7 +87,7 @@ All POS responses are `Cache-Control: no-store`; errors are `{ error, code, ... 
 | DELETE | `/items/:id` | [tab] | cancel own item while `received`/`needs_reply`, else 409 `in_progress` |
 | POST | `/items/:id/reply` | [tab] | answer the bartender's question (`needs_reply` -> `received`) |
 | POST | `/items/:id/rating` | [tab] | `{ rating: -1\|0\|1 }` on a completed item |
-| GET | `/queue?v=2` | staff | `{ bar, open, done }` (also with header `X-POS: 2`); without it `/queue` keeps the legacy shape |
+| GET | `/queue?v=2` | staff | `{ bar, open, done, low }`; `low` is under "Stock countdown" (also with header `X-POS: 2`); without it `/queue` keeps the legacy shape |
 | POST | `/items/:id/status` | staff | `{ status, version, reason? }`; enforced transitions, 409 `stale` / `bad_transition` |
 | POST | `/items/:id/ask` | staff | `{ message, version }` question on a custom item |
 | POST | `/items/:id/made` | staff | `{ slug?, name?, version? }` what was actually made; one of slug/name required (400); 409 `bad_transition` on cancelled/declined, 409 `stale` on a version mismatch |
@@ -120,7 +120,7 @@ in `src/pos.ts`.
 
 **Realtime events** on the QueueHub socket (in addition to the legacy `order.*`, `bar.opened`, `bar.closed`):
 `round.created {round}`, `item.updated {item, round_id}`, `round.updated {round}`, `bar.updated {bar}`,
-`tab.updated {tab_id}` (rename/ban/merge/delete). Unknown types mean "refetch".
+`tab.updated {tab_id}` (rename/ban/merge/delete), `stock.updated {low}`. Unknown types mean "refetch".
 
 **ntfy:** one message per round, e.g. `Mike #K7QD: 2x Paloma, Custom (smoky, strong)` plus `avoid:` and `note:`
 lines. Rounds with a custom request get `Priority: high` and the `sparkles` tag; others `default`.
@@ -371,7 +371,7 @@ is, unopened spares and a photo. Bar Assistant still decides which ingredients a
 | POST | `/bottles` | owner | `{ brand, name, kind, size_ml, level?, style?, abv?, spares?, listed?, ingredient_id?, price_cents?, bought_on?, upc?, notes?, target? }` -> 201 `{ bottle }` |
 | PATCH | `/bottles/:id` | owner | `{ version, ...fields }`; 409 `stale`. Correcting the size keeps the fill |
 | DELETE | `/bottles/:id` | owner | takes its photo along |
-| POST | `/bottles/:id/level` | owner | `{ level }` in quarters 0-4, or `{ open_spare: true }` on an empty bottle (409 `no_spare`) |
+| POST | `/bottles/:id/level` | owner | `{ level }` in quarters 0-4, `{ confirm: true }` when the countdown's level looks right (409 `not_counted`), or `{ open_spare: true }` on an empty bottle (409 `no_spare`) |
 | POST | `/bottles/:id/stock` | owner | `{ in_stock }`: changes the linked ingredient in Bar Assistant |
 | POST, DELETE | `/bottles/:id/photo` | owner | the body is the image (JPEG, PNG, WebP, GIF or AVIF by its bytes, up to 5 MB) |
 
@@ -387,6 +387,26 @@ is, unopened spares and a photo. Bar Assistant still decides which ingredients a
 Deploy: `npx wrangler d1 migrations apply streeter-api --remote` (0006 only adds a table) before `npm run deploy`. Then bring
 the old catalog over with `node scripts/import-bottles.mjs`, which is a dry run until you add `--write`. It uses wrangler's
 login and leaves levels and links for the owner to set.
+
+### Stock countdown
+
+A drink marked Ready takes its recipe's amounts from the bottles it pours from (`src/stock.ts`, migration 0008). Going back
+to Making or New returns them. Picked up, reopened, declined or cancelled after Ready change nothing: the drink was made.
+
+- **Which bottle:** one linked to the recipe's ingredient, else to a listed substitute, else to something more specific that
+  is in stock (unless the line is exact). With several, the emptiest that still covers the pour. A dry bottle opens its spare.
+- **Skipped:** dashes, drops, garnishes, optional lines, ingredients without a counted bottle, and custom drinks until "What I
+  made" names a recipe.
+- **Once per drink:** `stock_moves` holds what each drink took and `items.poured` the recipe it was counted for. Every write is
+  one transaction guarded by the drink's version, so double taps and retries can't pour twice.
+- **Never in the way:** it runs after the status change was answered. If Bar Assistant is down and there is no copy of the
+  recipe, or the bar was closed with "complete", the 5-minute cron counts the drink later (up to a day, 3 per run).
+- **A person wins:** setting or confirming a level starts over from there. Drinks poured before that no longer touch the bottle.
+- `pours` on an owner's bottle is how many drinks came out since it was last counted. `low` on the staff queue lists what was
+  poured tonight and is down to 60 ml or less over all its bottles: `[{ name, empty }]`. Guests never get either.
+
+Deploy: apply migration 0008 (a new table and one nullable column on `items`) before the Worker. Rolling back only the Worker
+is safe, the old code ignores both.
 
 ## Best next bottle
 

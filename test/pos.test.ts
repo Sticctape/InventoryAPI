@@ -552,7 +552,7 @@ describe('queue and bar', () => {
     const legacy = (await json('GET', '/queue', undefined, { token: staff })).body;
     expect(legacy).toMatchObject({ open: true, orders: { open: [], done: [] } });
     const v2 = (await json('GET', '/queue', undefined, { token: staff, headers: { 'X-POS': '2' } })).body;
-    expect(Object.keys(v2).sort()).toEqual(['bar', 'done', 'open']);
+    expect(Object.keys(v2).sort()).toEqual(['bar', 'done', 'low', 'open']);
     // A signed-in guest is 403 (not a dead login) on v2 and legacy alike; no login is 401.
     expect((await json('GET', '/queue?v=2', undefined, { token: guest })).body).toMatchObject({ code: 'forbidden' });
     expect((await json('GET', '/queue?v=2', undefined, { token: guest })).status).toBe(403);
