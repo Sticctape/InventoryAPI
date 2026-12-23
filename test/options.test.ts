@@ -69,6 +69,10 @@ describe('a full shelf', () => {
       'Adictivo Tequila', 'Lalo Tequila', 'Smirnoff Vodka', 'Doorlys 12 year Rum', 'Pierre Ferrand 1840 Cognac',
     ]);
   });
+  it('leaves flavored whiskey out, but not apple brandy', () => {
+    const shelf = ['Crown Royal Regal Apple Whisky', 'Tennessee Honey Whiskey', "Laird's Apple Brandy", 'Citadelle Gin'].map((name, i) => ing(300 + i, name));
+    expect(offer([line(303, 'Citadelle Gin', 60)], {}, shelf)!.swaps).toEqual(["Laird's Apple Brandy"]);
+  });
   it('knows liqueurs by name', () => {
     expect(offer([line(99, 'Disaronno Amaretto', 45), line(20, 'Lemon juice', 20)])).toEqual({ less_sweet: true, lighter: true, stronger: true, base: null, swaps: [] });
   });
