@@ -22,7 +22,7 @@ export default {
     return app.fetch(req, env, ctx); // the app adds the headers itself (src/app.ts middleware)
   },
   // Crons (see src/cron.ts): every 5 min the POS jobs (auto-complete Ready, auto-close idle nights);
-  // every 6 h the R2 photo copy is completed and pruned to the public bar.
+  // every 6 h the R2 photo copy is completed and pruned to the public bar; every night guests' ratings go to Bar Assistant.
   async scheduled(event, env, ctx) {
     ctx.waitUntil(runScheduled(event.cron, env)
       .then(r => console.log('cron', event.cron, JSON.stringify(r)))

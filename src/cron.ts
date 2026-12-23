@@ -4,10 +4,12 @@ import type { Env } from './env';
 import { autoCompleteReady, barState, closeNight, currentNight, getItem, isIdle, itemView, pruneOld } from './pos';
 import { emit, pushBarClosed } from './pos-notify';
 import { warmPhotos } from './photos';
+import { syncRatings } from './ratings';
 import { catchUpStock } from './stock';
 
 export const POS_CRON = '*/5 * * * *';
 export const PHOTO_CRON = '17 */6 * * *';
+export const RATINGS_CRON = '43 10 * * *'; // 5:43 in Grand Rapids in winter, 6:43 in summer
 
 export const AUTO_COMPLETE_EVENTS_MAX = 50;
 
@@ -43,5 +45,6 @@ export async function runScheduled(cron: string, env: Env) {
     const alerts = await resendHeldAlerts(env).catch(err => { console.error('Held alerts failed', err); return 0; });
     return { pos: await runPosCron(env), alerts_resent: alerts };
   }
+  if (cron === RATINGS_CRON) return { ratings: await syncRatings(env) };
   return { photos: await warmPhotos(env) };
 }
