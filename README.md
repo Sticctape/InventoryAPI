@@ -34,7 +34,7 @@ Bump `<ROLE>_TOKEN_VERSION` to sign out everyone with that role.
 | POST | `/login` | anyone | `{ password }` → `{ role, token }`; 60/min/IP |
 | GET | `/me` | anyone | current role |
 | GET | `/bar` | public | name, description, image, `open` |
-| GET | `/menu` | public | tonight's BA menu, each cocktail filtered by role |
+| GET | `/menu` | public | tonight's menu: the live party's (see "Party menus"), else BA's; each cocktail filtered by role |
 | GET | `/cocktails` | public | `q`, `ingredient`, `tag`/`glass`/`method`/`collection` (numeric ids), `in_stock`, `sort`, `page`; 24 per page |
 | GET | `/cocktails/:slug` | public | filtered by role |
 | POST | `/bar/open`, `/bar/close` | staff, owner | ordering only works while open |
@@ -51,7 +51,8 @@ Bump `<ROLE>_TOKEN_VERSION` to sign out everyone with that role.
 | DELETE | `/push/subscribe` | any signed-in role | `{ endpoint }` removes that device; no body removes all of this session's devices |
 | GET | `/photos/:slug/:imageId[/thumb]` | public | cocktail photo (full size or BA's ~400px webp thumb); see "Cocktail photos" |
 
-`GET /bar` also returns the POS v2 bar-night state (`night_id`, `paused`, `pause_message`, `eighty_six`), and
+`GET /bar` also returns the POS v2 bar-night state (`night_id`, `paused`, `pause_message`, `eighty_six`) and the live
+`party` (or null), and
 every cocktail in `GET /menu` carries `eighty_six: boolean`. `POST /push/subscribe` with an `X-Tab-Key` header
 binds the subscription to that tab (it then outlives the login, 30 days). The `/orders*` endpoints above are
 the legacy queue and stay until the new site is live. The staff-only endpoints above (`/bar/open`, `/bar/close`,
@@ -306,6 +307,33 @@ npx wrangler secret put CREATOR_TOKEN                  # X-Creator-Token from th
 npx wrangler secret put CREATOR_ACCESS_CLIENT_ID       # Access service token "streeter-api-creator"
 npx wrangler secret put CREATOR_ACCESS_CLIENT_SECRET
 ```
+
+## Party menus
+
+Themed menus built ahead of time on the site's `/parties/` page and stored in D1 (`parties`, migration 0005). Switching
+one on makes it tonight's menu everywhere: `menu()` in `src/menu.ts` returns it instead of Bar Assistant's menu, so
+ordering, the 86 list and receipts follow. Switching it off brings the regular menu back. Nothing switches by date.
+
+| Method | Path | Who | Notes |
+| --- | --- | --- | --- |
+| GET | `/parties/:slug/menu` | public | same shape as `/menu`, `party` always set. 404 unless the party is live or listed (staff and owner always see it) |
+| GET | `/parties` | owner | `{ parties }`, live first |
+| POST | `/parties` | owner | `{ name, slug?, tagline?, theme?, starts_on?, ends_on?, listed?, sections? }` -> 201 `{ party }`. `sections` is `[{ name, items: [{ slug, blurb? }] }]` |
+| GET | `/parties/:id` | owner | `{ party }` with every drink's `in_stock` (null = could not check) and `missing` (left the bar) |
+| PATCH | `/parties/:id` | owner | `{ version, ...fields }`; 409 `stale` when `version` is not the current one |
+| POST | `/parties/:id/live` | owner | `{ live }`; switching one on switches the other off. 409 `empty` without drinks |
+| DELETE | `/parties/:id` | owner | 409 `live` while it is on |
+
+Other errors: 409 `slug_taken`, 400 `bad_dates`, 400 `unknown_drinks` with `slugs`, 503 `library_unavailable` (Bar
+Assistant is down and the save adds a new drink; edits to existing drinks still work).
+
+- **One live party** and **no empty live party** are database constraints, not just checks in the code.
+- **Homelab down:** recipes come from Bar Assistant, then the KV copy, then the copy saved with the party.
+- **Out of stock** drinks stay on a party menu (the owner sees a warning); use the 86 list to take one off for the night.
+- Limits: 10 sections, 40 drinks. Themes are `THEMES` in `src/parties.ts`; the looks are CSS classes on the site.
+
+Deploy: `npx wrangler d1 migrations apply streeter-api --remote` (0005 only adds a table) **before** `npm run deploy`,
+because `/bar` and `/menu` read the new table. Then deploy the site.
 
 ## Setup (first time)
 
