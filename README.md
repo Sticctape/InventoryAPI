@@ -335,6 +335,37 @@ Assistant is down and the save adds a new drink; edits to existing drinks still 
 Deploy: `npx wrangler d1 migrations apply streeter-api --remote` (0005 only adds a table) **before** `npm run deploy`,
 because `/bar` and `/menu` read the new table. Then deploy the site.
 
+## Bottles
+
+The bottles behind the bar, in D1 (`bottles`, migration 0006): one row per product, with its size, how full the open one
+is, unopened spares and a photo. Bar Assistant still decides which ingredients are in stock; a bottle only links to one.
+
+| Method | Path | Who | Notes |
+| --- | --- | --- | --- |
+| GET | `/shelf` | public | `{ bottles: [{ brand, name, kind, style, abv, photo }] }` in shelf order. Never price, level, spares, notes or links. Finished and unlisted bottles are left out |
+| GET | `/bottle-photos/<id>-<version>` | public | from R2 (`bottles/` in `streeter-photos`); a new photo gets a new URL |
+| GET | `/bottles` | owner | `{ bottles, stock_checked, can_mark, ba_url }` |
+| GET | `/bottles/ingredients` | owner | what a bottle can link to: `{ ingredients: [{ id, name }] }` |
+| POST | `/bottles` | owner | `{ brand, name, kind, size_ml, level?, style?, abv?, spares?, listed?, ingredient_id?, price_cents?, bought_on?, upc?, notes? }` -> 201 `{ bottle }` |
+| PATCH | `/bottles/:id` | owner | `{ version, ...fields }`; 409 `stale`. Correcting the size keeps the fill |
+| DELETE | `/bottles/:id` | owner | takes its photo along |
+| POST | `/bottles/:id/level` | owner | `{ level }` in quarters 0-4, or `{ open_spare: true }` on an empty bottle (409 `no_spare`) |
+| POST | `/bottles/:id/stock` | owner | `{ in_stock }`: changes the linked ingredient in Bar Assistant |
+| POST, DELETE | `/bottles/:id/photo` | owner | the body is the image (JPEG, PNG, WebP, GIF or AVIF by its bytes, up to 5 MB) |
+
+- `level_ml` is what's left in the bottle being poured from. **Null means nobody has counted it**, not empty.
+- `offer` on an owner's bottle is the stock change worth asking about: `out` when the last bottle of an in-stock
+  ingredient is finished, `in` when there is a bottle of one Bar Assistant has as out. Nothing changes until `/stock` is called.
+- `suggestion` is the ingredient an unlinked bottle probably pours as, going by its label (`src/bottle-match.ts`).
+- Without the optional secret `BA_SHELF_TOKEN`, `can_mark` is false and the site links to Bar Assistant instead. The token's
+  user must be an admin or moderator of bar 1. Bar Assistant v6 only opens its inventory routes to tokens with ability `*`
+  (checked 2026-12-23), so this would hand a full-access token to a public Worker. Leave it unset unless that changes.
+- `src/ba-shelf.ts` is the one place that writes stock. It also drops the creator's cached shelf list.
+
+Deploy: `npx wrangler d1 migrations apply streeter-api --remote` (0006 only adds a table) before `npm run deploy`. Then bring
+the old catalog over with `node scripts/import-bottles.mjs`, which is a dry run until you add `--write`. It uses wrangler's
+login and leaves levels and links for the owner to set.
+
 ## Best next bottle
 
 Which bottle adds the most cocktails, for the site's `/next-bottle/`. Two lists that are never added together: `ours`

@@ -17,6 +17,8 @@ export interface Env {
   BA_TOKEN: string;               // personal access token: cocktails.read, ingredients.read, bars.read, menu.read
   BA_WRITE_TOKEN?: string;        // optional PAT for "save to Bar Assistant": cocktails.write + cocktails.read
   BA_DRAFT_BAR?: string;          // bar that saved custom drinks go to (default "2", Bar Back)
+  BA_SHELF_TOKEN?: string;        // optional token that may change the bar's stock (marking a finished bottle out)
+  BA_UI_URL?: string;             // Bar Assistant's own pages, linked for the owner only
   BA_ACCESS_CLIENT_ID?: string;   // optional Cloudflare Access service token, if the API host is ever put behind Access
   BA_ACCESS_CLIENT_SECRET?: string;
 
