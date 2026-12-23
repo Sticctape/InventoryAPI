@@ -20,6 +20,7 @@ import { registerFeaturedRoutes } from './featured';
 import { registerBottleRoutes } from './bottle-routes';
 import { registerPartyRoutes } from './party-routes';
 import { registerShoppingRoutes } from './shopping';
+import { nowPlaying, registerSpotifyRoutes } from './spotify';
 import { registerUnlockRoutes } from './unlocks';
 import { withSecurityHeaders } from './security';
 import { cleanOptional, cleanText } from './text';
@@ -110,6 +111,7 @@ app.get('/bar', async c => {
     subtitle: b.subtitle ?? null,
     description: b.description ?? null,
     ...state, // open, opened_at, night_id, paused, pause_message, eighty_six, party
+    now_playing: await nowPlaying(c, state.open),
   });
 });
 
@@ -480,5 +482,6 @@ registerPartyRoutes(app);
 registerBottleRoutes(app);
 registerUnlockRoutes(app);
 registerShoppingRoutes(app);
+registerSpotifyRoutes(app);
 
 app.notFound(c => c.json({ error: 'Not found' }, 404));

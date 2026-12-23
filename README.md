@@ -38,6 +38,7 @@ Bump `<ROLE>_TOKEN_VERSION` to sign out everyone with that role.
 | GET | `/cocktails` | public | `q`, `ingredient`, `tag`/`glass`/`method`/`collection` (numeric ids), `in_stock`, `sort`, `page`; 24 per page |
 | GET | `/cocktails/:slug` | public | filtered by role; spec roles also get `dilution_percentage` from the BA method (batch calculator) |
 | GET | `/featured` | public | the drink of the week, or null; see "Drink of the week" |
+| GET | `/song-art/:id` | public | cover of the song playing now; see "Now playing" |
 | POST | `/bar/open`, `/bar/close` | staff, owner | ordering only works while open |
 | POST | `/orders` | customer+ | `{ name, cocktail: slug, qty?, notes? }`; tonight's menu only; 3 open per guest |
 | GET | `/orders/mine` | customer+ | this phone's orders |
@@ -472,6 +473,35 @@ uses Bar Assistant's average, so guests count there as one member. No endpoint s
 Setup: in Bar Assistant, make a user "Guests" a member of bar 1 with the role **Guest**, which can rate but not add or change
 recipes. Create a token for it with `cocktails.read` and `cocktails.write` (the ability Bar Assistant asks for to rate), then
 `npx wrangler secret put BA_RATINGS_TOKEN`. Until then the job does nothing. To stop, delete the secret.
+
+## Now playing
+
+`GET /bar` carries `now_playing`: `{ title, artists, album, art, url }`, the song on the owner's Spotify while the bar is
+open, or null (closed, paused, an ad, a podcast, a local file, not connected). The site shows it on `/menu/` and `/queue/`;
+the owner connects Spotify on `/now-playing/`. Code: `src/spotify.ts`; state: the one row in D1 `spotify` (migration 0014).
+
+- `/bar` never waits for Spotify. It sends the last answer and refreshes it afterwards. All requests together ask Spotify
+  at most every 15 seconds, and only while the bar is open. If Spotify is down the song stays up until it should be over.
+- Guests' phones never talk to Spotify: the cover comes through `/song-art/`, which only serves the song playing now.
+- The only permission is `user-read-currently-playing`. Playlists, devices and account details are never read or stored.
+- Spotify ends every approval after 180 days. The owner page shows the date; pressing Renew there starts a new 180 days.
+- Spotify's terms: show their logo and link the song to Spotify. Keep both if you change how it looks.
+
+| Method | Path | Who | Notes |
+| --- | --- | --- | --- |
+| GET | `/spotify` | owner | `{ configured, connected, ends_at, problem, song, redirect_uri }`; works while the bar is closed. `problem`: `expired`, `bad_client`, `refused` |
+| POST | `/spotify/start` | owner | `{ url }`: Spotify's approval page |
+| POST | `/spotify/connect` | owner | `{ code, state }` from Spotify's redirect; 400 `stale` when the state was used or is over 10 minutes old |
+| DELETE | `/spotify` | owner | disconnects and deletes everything stored |
+
+Set up once:
+
+1. In the [Spotify dashboard](https://developer.spotify.com/dashboard) (needs Premium), create an app with the redirect URI
+   `https://streeter.cc/now-playing/` (the first entry of `ALLOWED_ORIGINS` plus `/now-playing/`, exactly).
+2. `npx wrangler secret put SPOTIFY_CLIENT_ID` and `npx wrangler secret put SPOTIFY_CLIENT_SECRET`.
+3. Open `/now-playing/` as the owner and press Connect.
+
+Deploy: apply migration 0014 (it only adds a table) before `npm run deploy`, then the site.
 
 ## Setup (first time)
 

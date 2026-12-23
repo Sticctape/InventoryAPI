@@ -170,6 +170,17 @@ await check('Drink of the week: public answer without specs, schedule is owner o
   expect(list.status === 401, `schedule returned ${list.status} without a login`);
   return r.json.featured ? r.json.featured.cocktail.name : 'nothing running';
 });
+await check('Now playing: only the song on /bar, connection is owner only', async () => {
+  const { json } = await call('/bar');
+  expect('now_playing' in (json ?? {}), '/bar has no now_playing field');
+  const song = json.now_playing;
+  expect(json.open || !song, 'a song is showing while the bar is closed');
+  const extra = Object.keys(song ?? {}).find(k => !['title', 'artists', 'album', 'art', 'url'].includes(k));
+  expect(!extra, `the song carries "${extra}"`);
+  const r = await call('/spotify');
+  expect(r.status === 401, `/spotify returned ${r.status} without a login`);
+  return song ? `${song.title} - ${song.artists}` : 'no song';
+});
 await check('Bottle shelf: no prices, levels or notes, bottle list is owner only', async () => {
   const shelf = await call('/shelf');
   expect(shelf.status === 200 && Array.isArray(shelf.json?.bottles), `shelf returned ${shelf.status}`);
