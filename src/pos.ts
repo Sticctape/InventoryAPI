@@ -390,7 +390,8 @@ export interface NewItem {
 
 export type CreateRoundResult =
   | { ok: true; created: boolean; round: RoundRow }
-  | { ok: false; code: 'closed' | 'paused' | 'unavailable' | 'custom_limit' | 'too_many_open' | 'conflict' | 'tab_gone' };
+  | { ok: false; code: 'closed' | 'paused' | 'unavailable' | 'custom_limit' | 'conflict' | 'tab_gone' }
+  | { ok: false; code: 'too_many_open'; open: number };
 
 export async function roundByKey(env: Env, tabId: string, key: string) {
   return env.DB.prepare('SELECT * FROM rounds WHERE tab_id = ? AND idempotency_key = ?').bind(tabId, key).first<RoundRow>();
@@ -463,7 +464,7 @@ export async function createRound(env: Env, o: {
   if (o.items.some(i => i.cocktail_slug && out.has(i.cocktail_slug))) return { ok: false, code: 'unavailable' };
   const counts = await openCounts(env, o.tab.id);
   if (counts.customs + customs > MAX_OPEN_CUSTOM_PER_TAB) return { ok: false, code: 'custom_limit' };
-  if (!o.exemptFromCap && counts.items + o.items.length > MAX_OPEN_ITEMS_PER_TAB) return { ok: false, code: 'too_many_open' };
+  if (!o.exemptFromCap && counts.items + o.items.length > MAX_OPEN_ITEMS_PER_TAB) return { ok: false, code: 'too_many_open', open: counts.items };
   return { ok: false, code: 'conflict' };
 }
 

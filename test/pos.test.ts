@@ -466,7 +466,9 @@ describe('rounds', () => {
     expect((await order(guest, key, Array(6).fill(menuItem()))).status).toBe(201);
     const capped = await order(guest, key, Array(2).fill(menuItem()));
     expect(capped.status).toBe(429);
-    expect(capped.body.code).toBe('too_many_open');
+    expect(capped.body).toMatchObject({ code: 'too_many_open', error: 'You have 7 drinks on the way and can add 1 more for now' });
+    expect((await order(guest, key, [menuItem()])).status).toBe(201);
+    expect((await order(guest, key, [menuItem()])).body).toMatchObject({ code: 'too_many_open', error: 'You already have 8 drinks on the way' });
 
     const s = await newTab(staff, 'Bartender');
     for (let i = 0; i < 2; i++) expect((await order(staff, s.key, Array(6).fill(menuItem()))).status).toBe(201);

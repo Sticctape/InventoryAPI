@@ -165,9 +165,14 @@ const roundErrors = {
   unavailable: [409, 'Some drinks just ran out'],
   option_unavailable: [409, "One of your changes isn't available anymore"],
   custom_limit: [409, `You can have ${MAX_OPEN_CUSTOM_PER_TAB} custom request on the go at a time`],
-  too_many_open: [429, `You already have ${MAX_OPEN_ITEMS_PER_TAB} drinks on the way`],
   conflict: [409, 'Something changed, please try again'],
 } as const;
+
+// A round can also be refused while a smaller one would still fit, so say how much does.
+function tooManyOpen(open: number) {
+  const room = MAX_OPEN_ITEMS_PER_TAB - open;
+  return room > 0 ? `You have ${open} drinks on the way and can add ${room} more for now` : `You already have ${open} drinks on the way`;
+}
 
 // ---------------------------------------------------------------------------
 // Routes
@@ -385,7 +390,7 @@ export function registerPosRoutes(app: Hono<AppEnv>) {
     const counts = await openCounts(c.env, tab.id);
     const customs = items.filter(i => i.type === 'custom').length;
     if (counts.customs + customs > MAX_OPEN_CUSTOM_PER_TAB) return refuse(409, 'custom_limit', roundErrors.custom_limit[1]);
-    if (!exempt && counts.items + items.length > MAX_OPEN_ITEMS_PER_TAB) return refuse(429, 'too_many_open', roundErrors.too_many_open[1]);
+    if (!exempt && counts.items + items.length > MAX_OPEN_ITEMS_PER_TAB) return refuse(429, 'too_many_open', tooManyOpen(counts.items));
 
     const place = (on: TabRow) => createRound(c.env, { night, tab: on, role: session.role, key, items, exemptFromCap: exempt });
     // Handed over whole before the insert is done: a phone that drops its connection stops the rest of this handler, and a
@@ -408,6 +413,7 @@ export function registerPosRoutes(app: Hono<AppEnv>) {
       const now = await tabFromHeader(c);
       return now instanceof Response ? now : fail(c, 409, 'conflict', roundErrors.conflict[1]);
     }
+    if (res.code === 'too_many_open') return refuse(429, res.code, tooManyOpen(res.open));
     const [status, message] = roundErrors[res.code];
     return refuse(status, res.code, message);
   });
