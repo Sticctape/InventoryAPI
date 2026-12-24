@@ -81,14 +81,14 @@ describe("a New Year's Eve party on one Wi-Fi address", () => {
     // Most orders buzz the phone at once; the ones held back in the rush follow with the next cron run.
     expect(atOnce(rounds)).toBeGreaterThan(0.8);
     expect(Math.max(...rounds.map(r => r.heard!))).toBeLessThanOrEqual(5 * MIN);
-    expect(night.alerts.length).toBeLessThan(205);
+    expect(night.alerts.length).toBeLessThan(215);
   }, 60_000);
 
   it('the same party with a round from a new tab every minute, all night: the phone still names each real order in time', async () => {
     const rounds = await party(async minute => order(await guest(`Bot ${minute}`)));
     expect(rounds.filter(r => r.heard === null)).toEqual([]);
     expect(Math.max(...rounds.map(r => r.heard!))).toBeLessThanOrEqual(6 * MIN);
-    expect(night.alerts.length).toBeLessThan(205);              // the hourly step is never reached
+    expect(night.alerts.length).toBeLessThan(215);              // the hourly step is never reached
   }, 60_000);
 
   it('30 guests on one address can still get into their tabs while someone guesses PINs all evening', async () => {
@@ -142,7 +142,8 @@ describe('a flood that goes on for a day and a half', () => {
     const r = await flood(async () => { await round(newTab()); });
     expect(r.inAnyDay).toBeLessThanOrEqual(230);
     expect(r.firstHourGap).toBeGreaterThan(6 * 60 * MIN);
-    expect(night.alerts.at(-1)!.body).toMatch(/Phone alerts are slowed down \(\d+ in the last day\)\. Every order is in the queue\./);
+    expect(night.alerts.at(-1)!.body).toMatch(/\d+ phone alerts in the last day, so now about one every 5 minutes\. Every order is in the queue\./);
+    expect(night.alerts.some(a => /21\d phone alerts in the last day, so now about one an hour\./.test(a.body))).toBe(true);
   }, 30_000);
 
   it('a group of guests the bar has served: the same', async () => {

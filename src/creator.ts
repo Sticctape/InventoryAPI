@@ -5,7 +5,7 @@
 import type { Context, Hono } from 'hono';
 import { baGet } from './ba';
 import { CreatorError, creatorConfigured, creatorFetch } from './creator-client';
-import { type PoolResult, giveBack, guestPoolOn, takeFromPool } from './creator-pool';
+import { type PoolResult, giveBack, guestPoolOn, noAnswer, takeFromPool } from './creator-pool';
 import type { AppEnv, Env, Role } from './env';
 import { defer, ip, jsonBody, limited, role } from './http';
 import { fail, tabFromHeader } from './pos-routes';
@@ -183,14 +183,17 @@ export function registerCreatorRoutes(app: Hono<AppEnv>) {
       });
       if (place && !place.ok) return fail(c, 429, 'new_guest_limit', POOL_FULL[place.full]);
     }
-    // A request the creator refused gives its place back. One that timed out keeps it, because the creator may have
-    // accepted it. Kept alive with waitUntil so a guest who closes the page mid-request does not leave it taken.
+    // A request the creator refused gives its place back; one that got no answer keeps it for 10 minutes. Kept alive
+    // with waitUntil so a guest who closes the page mid-request does not leave it taken.
     const start = creatorFetch(c.env, '/v1/creations', {
       method: 'POST',
       body: { brief, mode, shelf, provider, kind, requester: { id: who.id, name: cleanText(who.name, 60), role: CREATOR_ROLE[who.role] } },
       timeoutMs: START_TIMEOUT_MS,
     }).catch(async err => {
-      if (place?.ok && err instanceof CreatorError && err.answered) await giveBack(c.env, place.use).catch(e => console.error('Creator pool give-back failed', e));
+      if (place?.ok) {
+        const settle = err instanceof CreatorError && err.answered ? giveBack : noAnswer;
+        await settle(c.env, place.use).catch(e => console.error('Creator pool give-back failed', e));
+      }
       throw err;
     });
     defer(c, start.catch(() => {}));                 // reported below

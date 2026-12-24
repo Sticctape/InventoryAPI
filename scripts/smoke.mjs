@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// Post-deploy smoke test for streeter-api. Read-only unless --pos is passed.
+// Post-deploy smoke test for streeter-api. Read-only unless --pos is passed
+// (with CUSTOMER_PASSWORD it also tries one wrong PIN for a made-up tab code).
 //
 //   node scripts/smoke.mjs                                   # public checks against https://streeter.cc/api/v2
 //   STAFF_PASSWORD=... node scripts/smoke.mjs                # + staff login, queue, live WebSocket

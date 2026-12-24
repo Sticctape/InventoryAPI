@@ -37,6 +37,7 @@ CREATE TABLE IF NOT EXISTS creator_uses (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   tab_id TEXT NOT NULL,
   kind TEXT NOT NULL,                   -- 'create' or 'find'
-  at INTEGER NOT NULL                   -- unix milliseconds
+  at INTEGER NOT NULL,                  -- unix milliseconds
+  answered INTEGER NOT NULL DEFAULT 1   -- 0 = the creator never answered: counts for 10 minutes, not for the day
 );
 CREATE INDEX IF NOT EXISTS idx_creator_uses_at ON creator_uses (at);

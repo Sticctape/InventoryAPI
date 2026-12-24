@@ -92,7 +92,7 @@ function limiter(limit: number, periodS = 60): RateLimit {
   } as unknown as RateLimit;
 }
 
-/** Opens the bar before each test of the file, with the limiter numbers of wrangler.toml. */
+/** Opens the bar before each test of the file. The limiter numbers are copied from wrangler.toml. */
 export function useNight() {
   beforeEach(async () => {
     vi.useFakeTimers({ toFake: ['Date'], now: Date.parse('2026-12-31T23:00:00Z') });

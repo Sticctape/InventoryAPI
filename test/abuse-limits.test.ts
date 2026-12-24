@@ -83,6 +83,16 @@ describe('PIN recovery limits', () => {
     }
   });
 
+  it('100 wrong PINs a day from one address, across all codes', async () => {
+    let wrong = 0;
+    for (let i = 0; i < 130; i++) {
+      const code = `${'ABCDEFGHJK'[i % 10]}${'ABCDEFGHJKMNP'[Math.floor(i / 10)]}ZZ`;
+      if ((await recover(await login('cus'), code, '0000')).body.code === 'bad_pin') wrong++;
+      later(20_000);
+    }
+    expect(wrong).toBe(100);
+  });
+
   it('failures from before the migration count toward the tab-wide limit only', async () => {
     const mike = await guest('Mike', '2468');
     const add = raw().prepare('INSERT INTO pin_failures (code, at) VALUES (?, ?)'); // what an older Worker writes
@@ -317,6 +327,69 @@ expect(night.alerts[0]!.body.split('\n')[1]).toMatch(new RegExp(`^Ann #${ann.cod
     expect(night.alerts[3]!.body).toContain(`Mike #${g.code} (2 rounds)`);
   });
 
+  it('a held round outlives a long ntfy outage', async () => {
+    const wait = ALERT_TIMING.retryMs;
+    ALERT_TIMING.retryMs = 1;
+    const mike = await guest('Mike');
+    for (let i = 0; i < 4; i++) await order(mike);             // the fourth is held
+    night.ntfyUp = false;
+    const kv = async () => (await night.env.CACHE.list({ prefix: 'alert:held:' })).keys.map(k => k.name);
+    for (let i = 0; i < 8; i++) { await cron(); later(5 * MIN); }
+    expect(await kv()).toEqual([]);                            // it waits on the list, not in KV where it would expire
+    expect(count(`SELECT COUNT(*) AS n FROM owner_alerts WHERE kind = 'digest'`)).toBe(0);
+
+    const ann = await guest('Ann');                            // her alert tries to name him too, and fails
+    await order(ann);
+    const [key] = await kv();
+    expect(JSON.parse((await night.env.CACHE.get(key!))!).message).toBe(`Ann #${ann.code}: Final Ward`);
+    night.ntfyUp = true;
+    later(5 * MIN);
+    await cron();
+    ALERT_TIMING.retryMs = wait;
+    expect(night.alerts.slice(3).map(a => a.body)).toEqual([
+      `Ann #${ann.code}: Final Ward`, `1 round came in while phone alerts were held back:\nMike #${mike.code}`,
+    ]);
+    await cron();
+    expect(night.alerts).toHaveLength(5);
+  });
+
+  it('a round held for five hours is still named, one held for longer than six is not', async () => {
+    const g = await guest('Mike');
+    const runs = async (n: number) => {
+      for (let i = 0; i < n; i++) {
+        later(5 * MIN);
+        await cron();
+        raw().prepare('UPDATE bar_sessions SET opened_at = ?').run(new Date().toISOString());      // the bar stays open
+      }
+    };
+    const held = () => count('SELECT COUNT(*) AS n FROM held_rounds');
+    // The day is used up and the last alert is always too recent, so nothing goes out until the rows are gone.
+    const block = () => raw().prepare(`INSERT INTO owner_alerts (kind, at)
+      SELECT 'round', ? FROM (SELECT 1 FROM sqlite_master a, sqlite_master b LIMIT 215)`).run(Date.now() + 8 * 60 * MIN);
+    const unblock = () => raw().exec('DELETE FROM owner_alerts');
+
+    for (let i = 0; i < 4; i++) await order(g);
+    block();
+    await runs(60);
+    expect(night.alerts).toHaveLength(3);
+    expect(held()).toBe(1);
+    unblock();
+    await runs(1);
+    expect(night.alerts).toHaveLength(4);
+    expect(night.alerts[3]!.body).toContain(`Mike #${g.code}`);
+
+    for (let i = 0; i < 4; i++) await order(g);
+    expect(night.alerts).toHaveLength(7);
+    block();
+    await runs(71);
+    expect(held()).toBe(1);
+    await runs(2);
+    expect(held()).toBe(0);
+    unblock();
+    await runs(1);
+    expect(night.alerts).toHaveLength(7);
+  });
+
   it('two cron runs at once name a held round once', async () => {
     const g = await guest('Mike');
     for (let i = 0; i < 4; i++) await order(g);
@@ -547,6 +620,15 @@ describe('creator pool for new guests', () => {
     });
     expect((await create(g)).body.code).toBe('creator_busy');
     expect(taken()).toBe(1);
+    for (let i = 0; i < 7; i++) await create(await guest(`T${i}`));
+    expect((await create(await guest('Ann'))).body.code).toBe('new_guest_limit');      // for the 10 minutes
+
+    // An hour of this does not use up the day for everyone.
+    for (let i = 0; i < 60; i++) { later(MIN); await create(await guest(`U${i}`)); }
+    expect(taken()).toBeGreaterThan(45);
+    vi.stubGlobal('fetch', send);
+    later(11 * MIN);
+    expect((await create(await guest('Ann'))).status).toBe(202);
   });
 
   it('friends are not held up by new tabs on the same address', async () => {

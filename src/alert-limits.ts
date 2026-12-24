@@ -12,8 +12,8 @@
 //     are free to make, so this is what stops a new tab for every round; guests the bar has served are not held
 //     to it
 //   - 12 round alerts went out in the last 5 minutes
-//   - the day's budget: after 165 alerts in 24 hours one per 4.5 minutes, after 205 one per hour. That is at
-//     most about 225 a day whatever happens
+//   - the day's budget: after 165 alerts in 24 hours one per 4.5 minutes, after 215 one per hour. That is at
+//     most about 230 a day whatever happens
 // A round that is held back is remembered (held_rounds) and named in the next alert that does go out ("Also
 // waiting: ...") or in a digest from the 5-minute cron, as long as nobody at the bar has touched it yet. One
 // alert names as many tabs as fit, guests the bar has served first; the rest stay on the list for the next one.
@@ -33,7 +33,7 @@ export const ALERT_LIMITS = {
   dayMs: 24 * 60 * MIN,
   newcomerDayMax: 90,
   daySoft: 165, softGapMs: 4.5 * MIN,       // a little under the cron's 5 minutes, so no run is missed
-  dayHard: 205, hardGapMs: 60 * MIN,
+  dayHard: 215, hardGapMs: 60 * MIN,
   heldMaxAgeMs: 6 * 60 * MIN,               // an older held round is forgotten: the night has moved on
   claimMs: 90_000,                          // longer than sending an alert can take (alerts.ts: about 22 s)
   claimMax: 500,                            // held rounds looked at for one alert, so a flood stays cheap to read
@@ -142,8 +142,8 @@ export function waitingText(tabs: Waiting[], room: number): { text: string; name
 
 // Once the day's budget slows alerts down, every alert says so: a quiet phone no longer means a quiet bar.
 const slowNote = (today: number) => (today > ALERT_LIMITS.daySoft
-  ? [`Phone alerts are slowed down (${today} in the last day). Every order is in the queue.`] : []);
-const SLOW_NOTE_BYTES = 100;
+  ? [`${today} phone alerts in the last day, so now about one ${today >= ALERT_LIMITS.dayHard ? 'an hour' : 'every 5 minutes'}. Every order is in the queue.`] : []);
+const SLOW_NOTE_BYTES = 120;
 
 function withLines(alert: OwnerAlert, lines: string[], custom: boolean): OwnerAlert {
   return { ...alert, message: lines.join('\n'), priority: custom ? 'high' : alert.priority };
@@ -173,7 +173,7 @@ const inTime = <T>(work: Promise<T>, ms: number) => new Promise<T>((resolve, rej
 /** The phone alert for one new round: sent now, or held back and named in a later alert. */
 export async function sendRoundAlert(env: Env, round: { id: string; tab: { id: string } }, alert: OwnerAlert): Promise<void> {
   if (!env.NTFY_URL) return;
-  if (!alertLimitsOn(env)) return sendOwnerAlert(env, alert);
+  if (!alertLimitsOn(env)) return void await sendOwnerAlert(env, alert);
   let plan: Plan | null = null;
   try {
     plan = await inTime(planRoundAlert(env, round, alert), ALERT_LIMITS.planMs);
@@ -181,8 +181,8 @@ export async function sendRoundAlert(env: Env, round: { id: string; tab: { id: s
     console.error('Alert limits failed, sending the alert anyway', err);
   }
   if (plan === 'held') return;
-  await sendOwnerAlert(env, plan?.alert ?? alert);
-  await plan?.claim.done();
+  // Not handed over: this round's own alert waits in KV, and the rounds it also named are still on the list.
+  if (await sendOwnerAlert(env, plan?.alert ?? alert, alert)) await plan?.claim.done();
 }
 
 /**
@@ -215,12 +215,16 @@ export async function flushHeldRounds(env: Env): Promise<number> {
     await release();
     return 0;
   }
-  await sendOwnerAlert(env, withLines({
+  const sent = await sendOwnerAlert(env, withLines({
     title: claim.custom ? `${title} - custom request` : title,
     message: '',
     priority: 'default',
     tags: claim.custom ? 'cocktail,sparkles' : 'cocktail',
-  }, [intro(claim.waiting), claim.text, ...slowNote(claim.today)], claim.custom));
+  }, [intro(claim.waiting), claim.text, ...slowNote(claim.today)], claim.custom), null);
+  if (!sent) {
+    await release();                        // the claim runs out before the next cron run, which tries again
+    return 0;
+  }
   await claim.done();
   return claim.rounds;
 }

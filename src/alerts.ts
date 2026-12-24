@@ -6,7 +6,7 @@
 //   2. straight to ntfy, if the homelab or its tunnel is down
 //   3. through both once more after a short wait
 //   4. into KV, where the 5-minute cron keeps trying until it is HOLD_S old
-// Callers hand the promise to waitUntil; nothing here throws or touches the order.
+// Callers hand the promise to waitUntil; nothing here touches the order.
 import type { Env } from './env';
 import { CreatorError, creatorConfigured, creatorFetch } from './creator-client';
 
@@ -58,14 +58,17 @@ async function direct(env: Env, alert: OwnerAlert): Promise<boolean> {
 
 const attempt = async (env: Env, alert: OwnerAlert) => await viaHome(env, alert) || await direct(env, alert);
 
-export async function sendOwnerAlert(env: Env, alert: OwnerAlert): Promise<void> {
-  if (!env.NTFY_URL) return;
-  if (await attempt(env, alert)) return;
+/** True once the alert was handed over. If it could not be, `keep` goes into KV instead (null: nothing does). */
+export async function sendOwnerAlert(env: Env, alert: OwnerAlert, keep: OwnerAlert | null = alert): Promise<boolean> {
+  if (!env.NTFY_URL) return false;
+  if (await attempt(env, alert)) return true;
   await new Promise(resolve => setTimeout(resolve, ALERT_TIMING.retryMs));
-  if (await attempt(env, alert)) return;
-  const held: HeldAlert = { ...alert, at: Date.now() };
+  if (await attempt(env, alert)) return true;
+  if (!keep) return false;
+  const held: HeldAlert = { ...keep, at: Date.now() };
   await env.CACHE.put(`${HELD_PREFIX}${held.at}-${crypto.randomUUID()}`, JSON.stringify(held), { expirationTtl: HOLD_S });
   console.error('Alert held for the next cron run');
+  return false;
 }
 
 /** Cron: try held alerts again, oldest first. Stops at the first failure, since the rest would fail too. */

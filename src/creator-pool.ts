@@ -15,7 +15,8 @@
 // Friends, staff and the owner are never pooled.
 //
 // Taking a place is one INSERT ... SELECT ... WHERE, so requests arriving together cannot take more than the
-// pool holds. A request the creator refuses gives its place back.
+// pool holds. A request the creator refuses gives its place back. One that got no answer keeps it for the 10 minutes,
+// because the creator may be working on it, but does not count toward the day: an outage must not use that up.
 import type { Env } from './env';
 import { servedSql } from './served';
 
@@ -30,11 +31,11 @@ export const guestPoolOn = (env: Env) => (env.CREATOR_GUEST_POOL ?? '').trim().t
 
 const DAY_COUNT = (kind: string, since: string) =>
   `(SELECT COUNT(*) FROM creator_uses u JOIN tabs t ON t.id = u.tab_id
-     WHERE u.kind = ${kind} AND u.at > ${since} AND t.banned = 0 AND NOT ${servedSql('u.tab_id')})`;
+     WHERE u.kind = ${kind} AND u.at > ${since} AND u.answered = 1 AND t.banned = 0 AND NOT ${servedSql('u.tab_id')})`;
 
 export type PoolResult = { ok: true; use: number } | { ok: false; full: 'now' | 'day' };
 
-/** Takes a place in the pool. `use` names it for giveBack(). */
+/** Takes a place in the pool. `use` names it for giveBack() and noAnswer(). */
 export async function takeFromPool(env: Env, tabId: string, kind: CreatorKind): Promise<PoolResult> {
   const P = GUEST_POOL;
   const now = Date.now();
@@ -54,6 +55,11 @@ export async function takeFromPool(env: Env, tabId: string, kind: CreatorKind): 
 
 export async function giveBack(env: Env, use: number): Promise<void> {
   await env.DB.prepare('DELETE FROM creator_uses WHERE id = ?').bind(use).run();
+}
+
+/** The creator did not answer in time: the place stays taken for the 10 minutes only. */
+export async function noAnswer(env: Env, use: number): Promise<void> {
+  await env.DB.prepare('UPDATE creator_uses SET answered = 0 WHERE id = ?').bind(use).run();
 }
 
 /** Cron: forget places older than the day window. */
