@@ -1,0 +1,68 @@
+# End-to-end tests: a real browser against this API and the real site, both on the runner. The tests live in the site
+# repository (sticctape.github.io, see e2e/README.md there). Nothing here has a secret or talks to the live site.
+name: End to end
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: e2e-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  e2e:
+    name: e2e (${{ matrix.shard }}/2)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: InventoryAPI
+          persist-credentials: false
+      # A change to both repositories uses one branch name. Test the two open pull requests together; otherwise use main.
+      - name: Pick the site version to test with
+        id: site
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.head_ref }}
+        run: |
+          ref=main
+          if [ -n "$BRANCH" ]; then
+            pr=$(gh api -X GET repos/Sticctape/sticctape.github.io/pulls -f state=open -f head="Sticctape:$BRANCH" --jq '.[0].number // empty')
+            if [ -n "$pr" ]; then ref="refs/pull/$pr/merge"; fi
+          fi
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          echo "Tested with sticctape.github.io \`$ref\`" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/checkout@v4
+        with:
+          repository: Sticctape/sticctape.github.io
+          ref: ${{ steps.site.outputs.ref }}
+          path: site
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            site/package-lock.json
+            InventoryAPI/package-lock.json
+      - run: npm ci
+        working-directory: InventoryAPI
+      - run: npm ci
+        working-directory: site
+      - run: npx playwright install --with-deps --only-shell chromium
+        working-directory: site
+      - run: npm run e2e -- --shard=${{ matrix.shard }}/2
+        working-directory: site
+      # Pictures and steps of a failed test. Everything in it is made up.
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: e2e-report-${{ matrix.shard }}
+          path: site/playwright-report
+          retention-days: 7

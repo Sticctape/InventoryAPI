@@ -610,3 +610,8 @@ npm test          # Vitest; D1 is emulated with node:sqlite, Bar Assistant, ntfy
                   # Durable Object are faked (`cloudflare:workers` is aliased to test/stubs in vitest.config.ts)
 npm run dev       # wrangler dev (put secrets in .dev.vars)
 ```
+
+Pull requests are also tested end to end: a real browser uses the site against this Worker, with stand-ins for Bar
+Assistant, ntfy, Spotify and the creator. Those tests live in the site repository; its `e2e/README.md` says how to run
+them here. A change to both repositories should use the same branch name in both, so the two pull requests are tested
+together.
