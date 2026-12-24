@@ -18,6 +18,7 @@ import { TAB_PUSH_TTL_S, MAX_PUSH_PER_TAB, fail, queueV2, registerPosRoutes, tab
 import { registerCreatorRoutes } from './creator';
 import { registerFeaturedRoutes } from './featured';
 import { registerBottleRoutes } from './bottle-routes';
+import { registerKioskRoutes } from './kiosk';
 import { registerOptionRoutes } from './option-routes';
 import { menuWithOptions } from './options';
 import { registerPartyRoutes } from './party-routes';
@@ -55,7 +56,7 @@ app.use('*', async (c, next) => {
   if (origin && !origins.includes(origin)) return c.json({ error: 'CORS origin not allowed' }, 403);
   return cors({
     origin: origins,
-    allowHeaders: ['Content-Type', 'Authorization', 'X-Staff-Token', 'X-Tab-Key', 'Idempotency-Key', 'X-POS'],
+    allowHeaders: ['Content-Type', 'Authorization', 'X-Staff-Token', 'X-Tab-Key', 'X-Kiosk-Key', 'Idempotency-Key', 'X-POS'],
     allowMethods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
     maxAge: 600,
   })(c, next);
@@ -485,6 +486,7 @@ registerBottleRoutes(app);
 registerUnlockRoutes(app);
 registerShoppingRoutes(app);
 registerOptionRoutes(app);
+registerKioskRoutes(app);
 registerSpotifyRoutes(app);
 
 app.notFound(c => c.json({ error: 'Not found' }, 404));

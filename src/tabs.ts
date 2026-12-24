@@ -25,6 +25,7 @@ export interface TabRow {
   banned: number;
   created_at: string;
   last_seen_at: string;
+  kiosk: number; // opened on a kiosk (src/kiosk.ts): no phone holds its key
 }
 
 export interface Tab {
@@ -35,6 +36,7 @@ export interface Tab {
   banned: boolean;
   created_at: string;
   drinks_tonight: number;
+  kiosk: boolean;
 }
 
 const enc = new TextEncoder();
@@ -131,7 +133,7 @@ export async function drinksTonight(env: Env, tabIds: string[]): Promise<Map<str
 export function publicTab(t: TabRow, drinks = 0): Tab {
   return {
     id: t.id, name: t.name, code: t.code, has_pin: !!t.pin_hash, banned: !!t.banned,
-    created_at: t.created_at, drinks_tonight: drinks,
+    created_at: t.created_at, drinks_tonight: drinks, kiosk: !!t.kiosk,
   };
 }
 
@@ -162,22 +164,31 @@ export async function issueKey(env: Env, tabId: string): Promise<string> {
 
 export async function createTab(env: Env, name: string, pin: string | null): Promise<{ tab: TabRow; key: string }> {
   const id = newId(8);
+  await insertTab(env, { id, name, pin, kiosk: false });
+  return { tab: (await getTab(env, id))!, key: await issueKey(env, id) };
+}
+
+// Leaves a tab that already has this id as it is.
+export async function insertTab(env: Env, t: { id: string; name: string; pin: string | null; kiosk: boolean }) {
   const at = now();
-  const p = pin ? await newPin(pin) : { pin_hash: null, pin_salt: null };
+  const p = t.pin ? await newPin(t.pin) : { pin_hash: null, pin_salt: null };
   for (let attempt = 0; ; attempt++) {
     const code = randomCode();
     try {
       await env.DB.prepare(
-        `INSERT INTO tabs (id, name, code, pin_hash, pin_salt, banned, created_at, last_seen_at)
-         VALUES (?, ?, ?, ?, ?, 0, ?, ?)`,
-      ).bind(id, name, code, p.pin_hash, p.pin_salt, at, at).run();
-      break;
+        `INSERT INTO tabs (id, name, code, pin_hash, pin_salt, banned, created_at, last_seen_at, kiosk)
+         VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?) ON CONFLICT (id) DO NOTHING`,
+      ).bind(t.id, t.name, code, p.pin_hash, p.pin_salt, at, at, t.kiosk ? 1 : 0).run();
+      return;
     } catch (err) {
       // Code collision: try another. 31^4 = 923k codes, so this is rare.
       if (attempt >= 20 || !/UNIQUE/i.test(String(err))) throw err;
     }
   }
-  return { tab: (await getTab(env, id))!, key: await issueKey(env, id) };
+}
+
+export async function dropUnusedTab(env: Env, id: string) {
+  await env.DB.prepare('DELETE FROM tabs WHERE id = ?1 AND NOT EXISTS (SELECT 1 FROM rounds WHERE tab_id = ?1)').bind(id).run();
 }
 
 export async function touchTab(env: Env, tabId: string) {

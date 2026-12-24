@@ -43,7 +43,7 @@ export function ntfyRoundMessage(round: Round): string {
   const extras = round.items
     .flatMap(i => [i.custom?.avoid ? `avoid: ${i.custom.avoid}` : '', i.notes ? `note: ${i.notes}` : ''])
     .filter(Boolean);
-  return `${round.tab.name} #${round.tab.code}: ${drinks}${extras.length ? `\n${extras.join('\n')}` : ''}`;
+  return `${round.tab.name} #${round.tab.code}${round.tab.kiosk ? ' (kiosk)' : ''}: ${drinks}${extras.length ? `\n${extras.join('\n')}` : ''}`;
 }
 
 export async function ntfyRound(env: Env, round: Round): Promise<void> {

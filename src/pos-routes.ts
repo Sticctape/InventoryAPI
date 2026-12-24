@@ -60,7 +60,7 @@ function needSession(c: C): Session | Response {
   return c.get('session') ?? fail(c, 401, 'login_required', 'Sign in first');
 }
 
-function needStaff(c: C): Role | Response {
+export function needStaff(c: C): Role | Response {
   if (!c.get('session')) return fail(c, 401, 'login_required', 'Sign in first');
   return requireQueueRole(c) ?? fail(c, 403, 'forbidden', 'Bar staff only');
 }
@@ -167,6 +167,91 @@ const roundErrors = {
   too_many_open: [429, `You already have ${MAX_OPEN_ITEMS_PER_TAB} drinks on the way`],
   conflict: [409, 'Something changed, please try again'],
 } as const;
+
+export interface RoundRequest {
+  tabId: string;
+  role: Role;
+  limiterKey: string; // ORDER_LIMITER counts rounds per this
+  items: NewItem[] | string; // parseRoundItems(): a string says what is wrong
+  /** For a tab that is only opened once its round is good to go, and dropped again when the round still fails. */
+  openTab?: () => Promise<void>;
+  dropTab?: () => Promise<void>;
+}
+
+/** Checks and places a round. The order of the checks is in the README. */
+export async function submitRound(c: C, o: RoundRequest): Promise<Response> {
+  const { tabId, role, items } = o;
+  const key = c.req.header('Idempotency-Key')?.trim() ?? '';
+  if (!/^[A-Za-z0-9_-]{8,100}$/.test(key)) return fail(c, 400, 'idempotency_key_required', 'Idempotency-Key header is required');
+
+  // A retry of a round we already have: answer with it, whatever happened since.
+  const previous = await roundByKey(c.env, tabId, key);
+  if (previous && Date.now() - Date.parse(previous.created_at) <= IDEMPOTENCY_TTL_MS) {
+    return ok(c, { round: await roundView(c.env, previous.id) });
+  }
+  if (previous) await expireIdempotencyKeys(c.env, tabId);
+
+  // Before any refusal: a parallel request with the same key may have created the round meanwhile.
+  // Then this one is a replay and gets that round, not an error.
+  const refuse = async (status: number, code: string, error: string, extra: Record<string, unknown> = {}) => {
+    const made = await roundByKey(c.env, tabId, key);
+    return made ? ok(c, { round: await roundView(c.env, made.id) }) : fail(c, status, code, error, extra);
+  };
+
+  if (typeof items === 'string') return fail(c, 400, 'bad_request', items);
+
+  const night = await currentNight(c.env);
+  if (!night) return refuse(409, 'closed', roundErrors.closed[1]);
+  if (night.paused) return refuse(409, 'paused', night.pause_message || roundErrors.paused[1], { message: night.pause_message });
+
+  // Replays never reach the limiters (the key was looked up above and is re-checked here).
+  if (await roundByKey(c.env, tabId, key)) return refuse(409, 'conflict', roundErrors.conflict[1]);
+  if (await limited(c.env.ORDER_LIMITER, o.limiterKey) || await limited(c.env.ORDER_IP_LIMITER, `order-ip:${ip(c)}`)) {
+    return refuse(429, 'rate_limited', 'Slow down - too many orders, try again in a minute');
+  }
+
+  // Menu drinks must be on tonight's menu and not 86'd. Customs never need Bar Assistant.
+  if (items.some(i => i.type === 'menu')) {
+    const available = menuCocktails(await menu(c.env, 'owner'));
+    const out = new Set(await eightySix(c.env, night.id));
+    const bad: number[] = [];
+    const names: string[] = [];
+    items.forEach((it, n) => {
+      if (it.type !== 'menu') return;
+      const m = available.get(it.cocktail_slug!);
+      if (!m || out.has(it.cocktail_slug!)) {
+        bad.push(n);
+        names.push(m?.name ?? it.cocktail_slug!);
+      } else {
+        it.cocktail_name = m.name;
+      }
+    });
+    if (bad.length) return refuse(409, 'unavailable', roundErrors.unavailable[1], { items: bad, names });
+    const refused = await resolveOptions(c.env, items, available);
+    if (refused.length) {
+      return refuse(409, 'option_unavailable', roundErrors.option_unavailable[1], { items: refused, names: refused.map(n => items[n]!.cocktail_name) });
+    }
+  }
+
+  const exempt = role === 'owner' || role === 'staff';
+  const counts = await openCounts(c.env, tabId);
+  const customs = items.filter(i => i.type === 'custom').length;
+  if (counts.customs + customs > MAX_OPEN_CUSTOM_PER_TAB) return refuse(409, 'custom_limit', roundErrors.custom_limit[1]);
+  if (!exempt && counts.items + items.length > MAX_OPEN_ITEMS_PER_TAB) return refuse(429, 'too_many_open', roundErrors.too_many_open[1]);
+
+  await o.openTab?.();
+  const res = await createRound(c.env, { night, tabId, role, key, items, exemptFromCap: exempt });
+  if (!res.ok) {
+    await o.dropTab?.();
+    const [status, message] = roundErrors[res.code];
+    return refuse(status, res.code, message);
+  }
+  const round = (await roundView(c.env, res.round.id))!;
+  if (!res.created) return ok(c, { round });
+  defer(c, emit(c.env, 'round.created', { round }));
+  defer(c, ntfyRound(c.env, round));
+  return ok(c, { round }, 201);
+}
 
 // ---------------------------------------------------------------------------
 // Routes
@@ -326,76 +411,9 @@ export function registerPosRoutes(app: Hono<AppEnv>) {
   app.post('/rounds', async c => {
     const g = await needTab(c);
     if (g instanceof Response) return g;
-    const { session, tab } = g;
-    const key = c.req.header('Idempotency-Key')?.trim() ?? '';
-    if (!/^[A-Za-z0-9_-]{8,100}$/.test(key)) return fail(c, 400, 'idempotency_key_required', 'Idempotency-Key header is required');
-
-    // A retry of a round we already have: answer with it, whatever happened since.
-    const previous = await roundByKey(c.env, tab.id, key);
-    if (previous && Date.now() - Date.parse(previous.created_at) <= IDEMPOTENCY_TTL_MS) {
-      return ok(c, { round: await roundView(c.env, previous.id) });
-    }
-    if (previous) await expireIdempotencyKeys(c.env, tab.id);
-
-    // Before any refusal: a parallel request with the same key may have created the round meanwhile.
-    // Then this one is a replay and gets that round, not an error.
-    const refuse = async (status: number, code: string, error: string, extra: Record<string, unknown> = {}) => {
-      const made = await roundByKey(c.env, tab.id, key);
-      return made ? ok(c, { round: await roundView(c.env, made.id) }) : fail(c, status, code, error, extra);
-    };
-
-    const items = parseRoundItems(await jsonBody<any>(c));
-    if (typeof items === 'string') return fail(c, 400, 'bad_request', items);
-
-    const night = await currentNight(c.env);
-    if (!night) return refuse(409, 'closed', roundErrors.closed[1]);
-    if (night.paused) return refuse(409, 'paused', night.pause_message || roundErrors.paused[1], { message: night.pause_message });
-
-    // Replays never reach the limiters (the key was looked up above and is re-checked here).
-    if (await roundByKey(c.env, tab.id, key)) return refuse(409, 'conflict', roundErrors.conflict[1]);
-    if (await limited(c.env.ORDER_LIMITER, `round:${tab.id}`) || await limited(c.env.ORDER_IP_LIMITER, `order-ip:${ip(c)}`)) {
-      return refuse(429, 'rate_limited', 'Slow down - too many orders, try again in a minute');
-    }
-
-    // Menu drinks must be on tonight's menu and not 86'd. Customs never need Bar Assistant.
-    if (items.some(i => i.type === 'menu')) {
-      const available = menuCocktails(await menu(c.env, 'owner'));
-      const out = new Set(await eightySix(c.env, night.id));
-      const bad: number[] = [];
-      const names: string[] = [];
-      items.forEach((it, n) => {
-        if (it.type !== 'menu') return;
-        const m = available.get(it.cocktail_slug!);
-        if (!m || out.has(it.cocktail_slug!)) {
-          bad.push(n);
-          names.push(m?.name ?? it.cocktail_slug!);
-        } else {
-          it.cocktail_name = m.name;
-        }
-      });
-      if (bad.length) return refuse(409, 'unavailable', roundErrors.unavailable[1], { items: bad, names });
-      const refused = await resolveOptions(c.env, items, available);
-      if (refused.length) {
-        return refuse(409, 'option_unavailable', roundErrors.option_unavailable[1], { items: refused, names: refused.map(n => items[n]!.cocktail_name) });
-      }
-    }
-
-    const exempt = session.role === 'owner' || session.role === 'staff';
-    const counts = await openCounts(c.env, tab.id);
-    const customs = items.filter(i => i.type === 'custom').length;
-    if (counts.customs + customs > MAX_OPEN_CUSTOM_PER_TAB) return refuse(409, 'custom_limit', roundErrors.custom_limit[1]);
-    if (!exempt && counts.items + items.length > MAX_OPEN_ITEMS_PER_TAB) return refuse(429, 'too_many_open', roundErrors.too_many_open[1]);
-
-    const res = await createRound(c.env, { night, tab, role: session.role, key, items, exemptFromCap: exempt });
-    if (!res.ok) {
-      const [status, message] = roundErrors[res.code];
-      return refuse(status, res.code, message);
-    }
-    const round = (await roundView(c.env, res.round.id))!;
-    if (!res.created) return ok(c, { round });
-    defer(c, emit(c.env, 'round.created', { round }));
-    defer(c, ntfyRound(c.env, round));
-    return ok(c, { round }, 201);
+    return submitRound(c, {
+      tabId: g.tab.id, role: g.session.role, limiterKey: `round:${g.tab.id}`, items: parseRoundItems(await jsonBody<any>(c)),
+    });
   });
 
   app.get('/rounds/mine', async c => {

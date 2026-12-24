@@ -318,7 +318,7 @@ describe('rounds', () => {
     const r = await order(guest, key, [menuItem({ for_name: 'Sue', notes: 'less\nsweet' }), menuItem(), customItem()], 'same-key-123');
     expect(r.status).toBe(201);
     const round = r.body.round;
-    expect(round.tab).toEqual({ id: tab.id, name: 'Mike', code: tab.code, drinks_tonight: 3 });
+    expect(round.tab).toEqual({ id: tab.id, name: 'Mike', code: tab.code, drinks_tonight: 3, kiosk: false });
     expect(round.items.map((i: any) => [i.type, i.cocktail_name, i.status, i.version])).toEqual([
       ['menu', 'Final Ward', 'received', 1], ['menu', 'Final Ward', 'received', 1], ['custom', 'Custom request', 'received', 1],
     ]);

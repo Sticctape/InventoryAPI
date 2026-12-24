@@ -197,6 +197,13 @@ await check('Shopping list: owner only', async () => {
   expect(r.status === 401, `status ${r.status} without a login`);
   return '401';
 });
+await check('Kiosk: off without a key, list is staff only', async () => {
+  const k = await call('/kiosk');
+  expect(k.status === 401 && k.json?.code === 'kiosk_off', `/kiosk returned ${k.status} ${JSON.stringify(k.json)}`);
+  const list = await call('/kiosks');
+  expect(list.status === 401, `/kiosks returned ${list.status} without a login`);
+  return '401 on both';
+});
 await check('Bad password is refused', async () => {
   const r = await call('/login', { method: 'POST', body: { password: 'definitely-not-the-password' } });
   expect(r.status === 401, `status ${r.status}`);
