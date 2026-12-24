@@ -19,9 +19,12 @@
 // alert names as many tabs as fit, guests the bar has served first; the rest stay on the list for the next one.
 // So the phone hears about every round that needs someone, in fewer messages.
 //
+// A round whose alert does go out is on that list too, claimed by its alert, until the alert was handed over. So
+// it is named later if ntfy is down, however long that takes, or if the Worker is cut off.
+//
 // Each decision is one INSERT ... SELECT ... WHERE, so rounds arriving together cannot slip past a limit. If
 // the bookkeeping fails or hangs (migration 0016 missing, D1 trouble) the alert goes out as before.
-import { type OwnerAlert, sendOwnerAlert } from './alerts';
+import { type Handover, type OwnerAlert, sendOwnerAlert, tryOwnerAlert } from './alerts';
 import type { Env } from './env';
 import { servedSql } from './served';
 
@@ -36,6 +39,7 @@ export const ALERT_LIMITS = {
   dayHard: 215, hardGapMs: 60 * MIN,
   heldMaxAgeMs: 6 * 60 * MIN,               // an older held round is forgotten: the night has moved on
   claimMs: 90_000,                          // longer than sending an alert can take (alerts.ts: about 22 s)
+  unsureMs: 10 * MIN,                       // no answer from ntfy: it may have rung, so wait before naming the rounds again
   claimMax: 500,                            // held rounds looked at for one alert, so a flood stays cheap to read
   messageBytes: 3800,                       // ntfy turns more than 4096 into an attachment; the homelab refuses 4000
   planMs: 3000,                             // how long an alert waits for this bookkeeping
@@ -73,20 +77,31 @@ async function takeSlot(env: Env, tabId: string | null, now: number): Promise<nu
 
 export interface Waiting { name: string; code: string; custom: boolean; rounds: string[] }
 
-// Held rounds that one alert is about to name. They stay on the list, claimed, until done() says the alert was
+// Rounds on the list that one alert is about to name. They stay there, claimed, until settle() says the alert was
 // handed over: if the Worker is cut off before that, the claim runs out and the next alert or cron run names them.
-interface Claim { text: string; rounds: number; waiting: number; custom: boolean; today: number; done: () => Promise<void> }
+interface Claim {
+  text: string; rounds: number; waiting: number; custom: boolean; today: number;
+  settle: (result: Handover) => Promise<void>;
+}
+
+// Puts a round on the list, already claimed when it has an alert of its own on the way.
+const remember = (env: Env, round: { id: string; tab: { id: string } }, now: number, claim: string | null) => env.DB.prepare(
+  `INSERT OR IGNORE INTO held_rounds (round_id, newcomer, at, claim, claimed_at)
+   SELECT ?1, NOT ${servedSql('?2')}, ?3, ?4, CASE WHEN ?4 IS NULL THEN NULL ELSE ?3 END`,
+).bind(round.id, round.tab.id, now, claim);
 
 // Claims held rounds and words as many of them as fit in `room` bytes. A round needs naming only while one of its
 // drinks is still "received" (nobody at the bar touched it and the guest did not cancel it) and its tab is not
 // banned; the others go off the list unnamed. The claim is one transaction, so two callers never get the same
-// round. `today` is how many alerts went out in the last day.
-async function claimHeld(env: Env, now: number, room: number): Promise<Claim> {
+// round. `own` is the round the alert is about: on the list with the others, but not in their text. `today` is
+// how many alerts went out in the last day. `slot` is the alert's owner_alerts id.
+async function claimHeld(env: Env, now: number, room: number, slot: number | null, own?: { id: string; tab: { id: string } }): Promise<Claim> {
   const L = ALERT_LIMITS;
   const token = crypto.randomUUID();
   // The + keeps SQLite on the index by round: by status it would read every open drink for every held round.
   const untouched = `SELECT 1 FROM items i WHERE i.round_id = h.round_id AND +i.status = 'received'`;
-  const [, held, sent] = await env.DB.batch([
+  const [held, sent] = (await env.DB.batch([
+    ...(own ? [remember(env, own, now, token)] : []),
     env.DB.prepare(
       `UPDATE held_rounds SET claim = ?1, claimed_at = ?2 WHERE round_id IN (
          SELECT round_id FROM held_rounds WHERE claimed_at IS NULL OR claimed_at <= ?3 ORDER BY newcomer, at LIMIT ?4)`,
@@ -94,11 +109,11 @@ async function claimHeld(env: Env, now: number, room: number): Promise<Claim> {
     env.DB.prepare(
       `SELECT h.round_id AS round, t.id AS tab, t.name AS name, t.code AS code, EXISTS (${untouched} AND i.type = 'custom') AS custom
        FROM held_rounds h JOIN rounds r ON r.id = h.round_id JOIN tabs t ON t.id = r.tab_id
-       WHERE h.claim = ?1 AND t.banned = 0 AND EXISTS (${untouched})
+       WHERE h.claim = ?1 AND h.round_id IS NOT ?2 AND t.banned = 0 AND EXISTS (${untouched})
        ORDER BY h.newcomer, h.at`,
-    ).bind(token),
+    ).bind(token, own?.id ?? null),
     env.DB.prepare('SELECT COUNT(*) AS n FROM owner_alerts WHERE at > ?').bind(now - L.dayMs),
-  ]);
+  ])).slice(-2);
   const tabs = new Map<string, Waiting>();
   for (const r of (held?.results ?? []) as { round: string; tab: string; name: string; code: string; custom: number }[]) {
     const w = tabs.get(r.tab) ?? { name: r.name, code: r.code, custom: false, rounds: [] };
@@ -117,7 +132,18 @@ async function claimHeld(env: Env, now: number, room: number): Promise<Claim> {
     waiting: countRounds(named) + countRounds(left),
     custom: named.some(w => w.custom),
     today: (sent?.results as { n: number }[] | undefined)?.[0]?.n ?? 0,
-    done: async () => { await env.DB.prepare('DELETE FROM held_rounds WHERE claim = ?').bind(token).run(); },
+    settle: async result => {
+      if (result === 'sent') {
+        await env.DB.prepare('DELETE FROM held_rounds WHERE claim = ?').bind(token).run();
+        return;
+      }
+      // Refused: the phone did not ring, so this was no alert, and the next cron run may try again.
+      const again = Date.now() + (result === 'unsure' ? L.unsureMs : 0);
+      await env.DB.batch([
+        env.DB.prepare('UPDATE held_rounds SET claimed_at = ? WHERE claim = ?').bind(again - L.claimMs, token),
+        ...(result === 'refused' ? [env.DB.prepare('DELETE FROM owner_alerts WHERE id = ?').bind(slot)] : []),
+      ]);
+    },
   };
 }
 
@@ -153,14 +179,14 @@ type Plan = { alert: OwnerAlert; claim: Claim } | 'held';
 
 async function planRoundAlert(env: Env, round: { id: string; tab: { id: string } }, alert: OwnerAlert): Promise<Plan> {
   const now = Date.now();
-  if (await takeSlot(env, round.tab.id, now) === null) {
-    await env.DB.prepare(`INSERT OR IGNORE INTO held_rounds (round_id, newcomer, at) SELECT ?1, NOT ${servedSql('?2')}, ?3`)
-      .bind(round.id, round.tab.id, now).run();
+  const slot = await takeSlot(env, round.tab.id, now);
+  if (slot === null) {
+    await remember(env, round, now, null).run();
     return 'held';
   }
   const label = 'Also waiting: ';
   const room = ALERT_LIMITS.messageBytes - bytes(alert.message) - label.length - SLOW_NOTE_BYTES;
-  const claim = await claimHeld(env, now, room);
+  const claim = await claimHeld(env, now, room, slot, round);
   const lines = [alert.message, ...(claim.text ? [label + claim.text] : []), ...slowNote(claim.today)];
   return { alert: withLines(alert, lines, claim.custom), claim };
 }
@@ -181,8 +207,8 @@ export async function sendRoundAlert(env: Env, round: { id: string; tab: { id: s
     console.error('Alert limits failed, sending the alert anyway', err);
   }
   if (plan === 'held') return;
-  // Not handed over: this round's own alert waits in KV, and the rounds it also named are still on the list.
-  if (await sendOwnerAlert(env, plan?.alert ?? alert, alert)) await plan?.claim.done();
+  if (plan) await plan.claim.settle(await sendOwnerAlert(env, plan.alert, false));
+  else await sendOwnerAlert(env, alert);
 }
 
 /**
@@ -205,28 +231,24 @@ export async function flushHeldRounds(env: Env): Promise<number> {
   const intro = (n: number) => `${n} round${n === 1 ? '' : 's'} came in while phone alerts were held back:`;
   let claim: Claim;
   try {
-    claim = await claimHeld(env, now, ALERT_LIMITS.messageBytes - bytes(intro(9999)) - SLOW_NOTE_BYTES);
+    claim = await claimHeld(env, now, ALERT_LIMITS.messageBytes - bytes(intro(9999)) - SLOW_NOTE_BYTES, slot);
   } catch (err) {
     await release();                        // still on the list: a later run tries again
     throw err;
   }
   if (!claim.waiting) {
-    await claim.done();                     // all of them were taken care of in the meantime
+    await claim.settle('sent');             // all of them were taken care of in the meantime
     await release();
     return 0;
   }
-  const sent = await sendOwnerAlert(env, withLines({
+  const result = await tryOwnerAlert(env, withLines({
     title: claim.custom ? `${title} - custom request` : title,
     message: '',
     priority: 'default',
     tags: claim.custom ? 'cocktail,sparkles' : 'cocktail',
-  }, [intro(claim.waiting), claim.text, ...slowNote(claim.today)], claim.custom), null);
-  if (!sent) {
-    await release();                        // the claim runs out before the next cron run, which tries again
-    return 0;
-  }
-  await claim.done();
-  return claim.rounds;
+  }, [intro(claim.waiting), claim.text, ...slowNote(claim.today)], claim.custom));
+  await claim.settle(result);
+  return result === 'sent' ? claim.rounds : 0;
 }
 
 /** Cron: forget alerts older than the day window, and held rounds nobody will be told about anymore. */

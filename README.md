@@ -276,9 +276,10 @@ several can share one message, see "Abuse limits"):
 title `New round`, body like `Al #K7QD: 2x Final Ward (less sweet)`, tag `cocktail` (more under "POS v2").
 Unset `NTFY_URL` turns it off. ntfy.sh limits senders by IP address and Workers share theirs with other Cloudflare
 customers, so `src/alerts.ts` first sends the alert through the homelab (`POST /v1/alerts` on the creator service,
-which posts to ntfy from the home connection), then straight to ntfy if that fails. After one retry it is held in KV
-for 30 minutes and the 5-minute cron keeps trying; a late alert says how old it is. Failures are logged (Workers
-Logs) and never affect the order. The home route needs `CREATOR_URL`, `CREATOR_TOKEN` and `NTFY_URL` in the
+which posts to ntfy from the home connection), then straight to ntfy if that fails, then both once more. If that fails
+too, the 5-minute cron names the round in a "More rounds waiting" message as soon as one gets through, for up to 6 hours
+(see "Abuse limits"). With `ALERT_LIMITS = "off"`, or if D1 has trouble, the alert waits in KV for 30 minutes instead,
+and a late one says how old it is. Failures are logged (Workers Logs) and never affect the order. The home route needs `CREATOR_URL`, `CREATOR_TOKEN` and `NTFY_URL` in the
 creator's `.env`; without them every alert goes straight to ntfy.
 
 **Web Push (guest's phone).** The site's service worker subscribes with the VAPID key from `/push/key` and
@@ -344,7 +345,9 @@ creator limit, so nobody else in the house can use those up for them. Their own 
 A round that is held back is named in the next alert that goes out ("Also waiting: Ann #2B4X") or in a "More rounds
 waiting" message from the 5-minute cron, unless the bar has touched it or the guest cancelled it by then. One message
 names as many tabs as fit (usually over 75), guests the bar has served first. The rest stay on the list for the next one, for
-up to 6 hours. A round leaves the list only after the message that names it was handed over. Once the day's limit slows
+up to 6 hours. Every round is on that list until a message that names it was handed over, so it is not forgotten when ntfy
+is down or the Worker is cut off. A message ntfy refused does not count toward these numbers. One that got no answer does,
+because the phone may have rung, and its rounds are named again after 10 minutes if nobody has touched them. Once the day's limit slows
 things down, every alert says so. The day's numbers keep a flood under ntfy.sh's 250 messages a day, which the homelab's
 own alerts share.
 

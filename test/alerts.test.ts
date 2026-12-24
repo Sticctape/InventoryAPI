@@ -86,6 +86,21 @@ describe('owner alerts', () => {
     expect(await resendHeldAlerts(env)).toBe(0);
   });
 
+  // Both routes, twice. No answer at any point means the phone may have rung.
+  it.each<[string, Reply[], Reply[], string]>([
+    ['sent', [502, 200], [429], 'sent'],
+    ['sent', ['throw'], ['throw', 200], 'sent'],
+    ['refused', [502], [429], 'refused'],
+    ['unsure (home, first try)', ['throw', 502], [429], 'unsure'],
+    ['unsure (home, second try)', [502, 'throw'], [429], 'unsure'],
+    ['unsure (ntfy, first try)', [502], ['throw', 429], 'unsure'],
+    ['unsure (ntfy, second try)', [502], [429, 'throw'], 'unsure'],
+  ])('say what happened: %s', async (_name, homeSays, ntfySays, result) => {
+    home = homeSays; ntfy = ntfySays;
+    expect(await sendOwnerAlert(env, alert, false)).toBe(result);
+    expect(held()).toEqual([]);
+  });
+
   it('do nothing when NTFY_URL is unset', async () => {
     env.NTFY_URL = undefined;
     await sendOwnerAlert(env, alert);

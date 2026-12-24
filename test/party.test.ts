@@ -143,7 +143,7 @@ describe('a flood that goes on for a day and a half', () => {
     expect(r.inAnyDay).toBeLessThanOrEqual(230);
     expect(r.firstHourGap).toBeGreaterThan(6 * 60 * MIN);
     expect(night.alerts.at(-1)!.body).toMatch(/\d+ phone alerts in the last day, so now about one every 5 minutes\. Every order is in the queue\./);
-    expect(night.alerts.some(a => /21\d phone alerts in the last day, so now about one an hour\./.test(a.body))).toBe(true);
+    expect(night.alerts.find(a => /an hour/.test(a.body))!.body).toContain('215 phone alerts in the last day, so now about one an hour.');
   }, 30_000);
 
   it('a group of guests the bar has served: the same', async () => {

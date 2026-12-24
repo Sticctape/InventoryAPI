@@ -2,6 +2,7 @@
 // one address, as on the house Wi-Fi. The clock is fake and only moves with later().
 import type { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, expect, vi } from 'vitest';
+import { ALERT_TIMING } from '../src/alerts';
 import { app } from '../src/app';
 import { POS_CRON, runScheduled } from '../src/cron';
 import type { Env } from '../src/env';
@@ -97,6 +98,7 @@ export function useNight() {
   beforeEach(async () => {
     vi.useFakeTimers({ toFake: ['Date'], now: Date.parse('2026-12-31T23:00:00Z') });
     pending = [];
+    ALERT_TIMING.retryMs = 1;
     Object.assign(night, {
       alerts: [], ntfyUp: true, creations: [], creatorReply: { status: 202, body: null },
       env: makeEnv({
@@ -131,5 +133,5 @@ export function useNight() {
     night.staff = await login('stf', '198.51.100.1');
     await json('POST', '/bar/open', undefined, { token: night.owner });
   });
-  afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.useRealTimers(); });
+  afterEach(() => { ALERT_TIMING.retryMs = 2000; vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.useRealTimers(); });
 }

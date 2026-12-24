@@ -1,12 +1,11 @@
 // The limits from migration 0016: PIN guesses per guesser, phone alerts for new rounds, and the creator's shared
 // pool for guests the bar has not served yet. Whole evenings are in party.test.ts.
 import { describe, expect, it, vi } from 'vitest';
-import { ALERT_LIMITS, type Waiting, waitingText } from '../src/alert-limits';
-import { ALERT_TIMING } from '../src/alerts';
+import { ALERT_LIMITS, type Waiting, sendRoundAlert, waitingText } from '../src/alert-limits';
 import { POS_CRON, runScheduled } from '../src/cron';
 import { codeLockFailures } from '../src/tabs';
 import {
-  type Guest, HOUSE, MIN, count, cron, customItem, guest, json, later, login, night, order, orderAndCancel, queue, raw,
+  CREATOR, type Guest, HOUSE, MIN, count, cron, customItem, guest, json, later, login, night, order, orderAndCancel, queue, raw,
   serve, setStatus, useNight,
 } from './night';
 
@@ -262,17 +261,86 @@ expect(night.alerts[0]!.body.split('\n')[1]).toMatch(new RegExp(`^Ann #${ann.cod
     expect(await runScheduled(POS_CRON, night.env)).toMatchObject({ pos: { auto_closed: false } });
   });
 
-  it('an alert that ntfy refuses is held for the cron, as before', async () => {
-    night.ntfyUp = false;
-    ALERT_TIMING.retryMs = 1;
+  it('an order whose own alert fails is named as soon as ntfy is back, even after 40 minutes', async () => {
     const g = await guest('Mike');
+    night.ntfyUp = false;
     await order(g);
+    expect(count('SELECT COUNT(*) AS n FROM owner_alerts')).toBe(0);                // the phone did not ring
+    for (let i = 0; i < 8; i++) { later(5 * MIN); await cron(); }
     expect(night.alerts).toHaveLength(0);
+    night.ntfyUp = true;
+    await cron();
+    expect(night.alerts.map(x => x.body)).toEqual([`1 round came in while phone alerts were held back:\nMike #${g.code}`]);
+    later(5 * MIN);
+    await cron();
+    expect(night.alerts).toHaveLength(1);
+  });
+
+  it('with the bookkeeping and ntfy both down, the alert waits in KV', async () => {
+    vi.spyOn(night.env.DB, 'batch').mockImplementation(async () => { throw new Error('D1 hiccup'); });
+    night.ntfyUp = false;
+    const g = await guest('Mike');
+    const alert = { title: 'New round', message: `Mike #${g.code}: Final Ward`, priority: 'default' as const, tags: 'cocktail' };
+    await sendRoundAlert(night.env, { id: 'R1', tab: { id: g.id } }, alert);
+    vi.mocked(night.env.DB.batch).mockRestore();
     night.ntfyUp = true;
     later(5 * MIN);
     await cron();
-    ALERT_TIMING.retryMs = 2000;
     expect(night.alerts.map(a => a.title)).toEqual(['New round (5 min ago)']);
+  });
+
+  it('an order whose alert was cut off mid-send is named by the cron', async () => {
+    const g = await guest('Mike');
+    const send = globalThis.fetch;
+    let sending!: () => void;
+    const started = new Promise<void>(r => { sending = r; });
+    vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => {
+      if (!String(input).startsWith(`${CREATOR}/v1/alerts`)) return send(input, init);
+      sending();
+      return new Promise(() => {});
+    });
+    void order(g);
+    await started;
+    vi.stubGlobal('fetch', send);
+    expect((await queue()).map((r: any) => r.tab.code)).toEqual([g.code]);
+    await cron();                                              // it may still be on its way
+    expect(night.alerts).toHaveLength(0);
+    later(5 * MIN);
+    await cron();
+    expect(night.alerts.at(-1)!.body).toContain(`Mike #${g.code}`);
+  });
+
+  it('a failed alert does not use up the hourly slot of a day that is already full', async () => {
+    raw().prepare(`INSERT INTO owner_alerts (kind, at) SELECT 'round', ? FROM (SELECT 1 FROM sqlite_master a, sqlite_master b LIMIT 220)`)
+      .run(Date.now() - 2 * 60 * MIN);
+    night.ntfyUp = false;
+    const g = await guest('Mike');
+    await order(g);
+    await order(g);
+    night.ntfyUp = true;
+    later(5 * MIN);
+    await cron();
+    expect(night.alerts.map(x => x.body.split('\n')[1])).toEqual([`Mike #${g.code} (2 rounds)`]);
+  });
+
+  it('an alert that arrives but is never confirmed is repeated every 10 minutes at most, and counts', async () => {
+    const g = await guest('Mike');
+    let rang = 0;
+    const send = globalThis.fetch;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (!String(input).startsWith(`${CREATOR}/v1/alerts`)) return send(input, init);
+      rang++;
+      throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+    });
+    night.ntfyUp = false;                                      // and ntfy refuses the direct way
+    await order(g);
+    expect(rang).toBe(2);
+    for (let i = 0; i < 12; i++) { later(5 * MIN); await cron(); }
+    expect(rang).toBe(2 + 6);
+    expect(count('SELECT COUNT(*) AS n FROM owner_alerts')).toBe(1 + 6);
+    await setStatus((await queue())[0].items[0], 'making');    // the bar saw it: that is the end of it
+    for (let i = 0; i < 4; i++) { later(5 * MIN); await cron(); }
+    expect(rang).toBe(2 + 6);
   });
 
   it('24 guests ordering at midnight: every one of them is named', async () => {
@@ -328,8 +396,6 @@ expect(night.alerts[0]!.body.split('\n')[1]).toMatch(new RegExp(`^Ann #${ann.cod
   });
 
   it('a held round outlives a long ntfy outage', async () => {
-    const wait = ALERT_TIMING.retryMs;
-    ALERT_TIMING.retryMs = 1;
     const mike = await guest('Mike');
     for (let i = 0; i < 4; i++) await order(mike);             // the fourth is held
     night.ntfyUp = false;
@@ -340,17 +406,15 @@ expect(night.alerts[0]!.body.split('\n')[1]).toMatch(new RegExp(`^Ann #${ann.cod
 
     const ann = await guest('Ann');                            // her alert tries to name him too, and fails
     await order(ann);
-    const [key] = await kv();
-    expect(JSON.parse((await night.env.CACHE.get(key!))!).message).toBe(`Ann #${ann.code}: Final Ward`);
+    expect(await kv()).toEqual([]);
     night.ntfyUp = true;
     later(5 * MIN);
     await cron();
-    ALERT_TIMING.retryMs = wait;
     expect(night.alerts.slice(3).map(a => a.body)).toEqual([
-      `Ann #${ann.code}: Final Ward`, `1 round came in while phone alerts were held back:\nMike #${mike.code}`,
+      `2 rounds came in while phone alerts were held back:\nMike #${mike.code}, Ann #${ann.code}`,
     ]);
     await cron();
-    expect(night.alerts).toHaveLength(5);
+    expect(night.alerts).toHaveLength(4);
   });
 
   it('a round held for five hours is still named, one held for longer than six is not', async () => {

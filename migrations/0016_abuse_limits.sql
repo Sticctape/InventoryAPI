@@ -19,14 +19,14 @@ CREATE TABLE IF NOT EXISTS owner_alerts (
 CREATE INDEX IF NOT EXISTS idx_owner_alerts_at ON owner_alerts (at);
 CREATE INDEX IF NOT EXISTS idx_owner_alerts_tab ON owner_alerts (tab_id, at);
 
--- Rounds whose phone alert was held back by the limits. The round itself is in the queue as always; this
--- only remembers that the phone has not been told yet. A row goes away once an alert that names it was sent.
+-- Rounds the phone has not been told about yet: their alert was held back by the limits, is on its way, or
+-- failed. The round itself is in the queue as always. A row goes away once an alert that names it was sent.
 CREATE TABLE IF NOT EXISTS held_rounds (
   round_id TEXT PRIMARY KEY,
   newcomer INTEGER NOT NULL DEFAULT 0,  -- 1 = the bar had not served the tab yet; those are named last
   at INTEGER NOT NULL,                  -- unix milliseconds
   claim TEXT,                           -- the alert that is about to name it, so two never name the same round
-  claimed_at INTEGER                    -- unix milliseconds; an old claim means that alert was cut off
+  claimed_at INTEGER                    -- unix milliseconds; an old claim means that alert failed or was cut off
 );
 CREATE INDEX IF NOT EXISTS idx_held_rounds_order ON held_rounds (newcomer, at);
 CREATE INDEX IF NOT EXISTS idx_held_rounds_claim ON held_rounds (claim);
