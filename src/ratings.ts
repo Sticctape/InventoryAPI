@@ -62,7 +62,7 @@ async function currentRatings(env: Env): Promise<Map<string, { id: number; ratin
 
 /**
  * Nightly. Does nothing until BA_RATINGS_TOKEN is set. Only this job rates as the Guests member, so one of its ratings
- * without votes behind it (every voter's tab banned or deleted) is left over and goes too.
+ * without votes behind it (every voter's tab banned or deleted, or the drink renamed: that gives it a new slug) is left over and goes too.
  */
 export async function syncRatings(env: Env) {
   if (!env.BA_RATINGS_TOKEN) return { skipped: 'BA_RATINGS_TOKEN is not set' };
