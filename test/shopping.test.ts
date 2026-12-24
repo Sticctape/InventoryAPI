@@ -222,6 +222,36 @@ describe('buying', () => {
     for (const bad of [{ line }, { op: 'short', line }, { op: 'long-enough', line, qty: 0 }]) expect((await api('POST', '/shopping/bought', bad)).status).toBe(400);
   });
 
+  it('counts a line once when two phones get it at the same moment', async () => {
+    // Runs after the next purchase has looked at the list, and before it writes.
+    const meanwhile = (what: () => unknown) => {
+      const db = env.DB as any;
+      const batch = db.batch;
+      db.batch = async (steps: unknown[]) => { db.batch = batch; await what(); return batch(steps); };
+    };
+    for (const [label, bottles] of [['Suze liqueur', 1], ['Limes', 0]] as const) {
+      const { line } = (await add({ label })).body;
+      meanwhile(async () => expect((await buy(line)).status).toBe(200));
+      expect((await buy(line)).body.code, label).toBe('gone');
+      const now = await list();
+      expect(now.bought.filter((b: any) => b.label === label), label).toHaveLength(1);
+      expect(now.bottles.filter((b: any) => b.label === label), label).toHaveLength(bottles);
+    }
+    const one = await make({ level: 0 });
+    meanwhile(() => buy(`b-${one}`, { qty: 1 }));
+    expect((await buy(`b-${one}`, { qty: 1 })).body.code).toBe('gone');
+    expect(bottle(one)).toMatchObject({ level_ml: 750, spares: 0 });
+    // Each got one of the two that were wanted, and a drink poured meanwhile is no reason to refuse.
+    const two = await make({ name: 'Riserva', level: 1, target: 2 });
+    meanwhile(() => buy(`b-${two}`, { qty: 1 }));
+    expect((await buy(`b-${two}`, { qty: 1 })).status).toBe(200);
+    expect(bottle(two).spares).toBe(2);
+    const three = await make({ name: 'Third', level: 1 });
+    meanwhile(() => sql().prepare('UPDATE bottles SET level_ml = level_ml - 60 WHERE id = ?').run(three));
+    expect((await buy(`b-${three}`)).status).toBe(200);
+    expect(bottle(three).spares).toBe(1);
+  });
+
   it('undoes a purchase: the shelf and the line are as they were', async () => {
     const id = await make({ level: 0, target: 2 });
     await api('PATCH', `/shopping/b-${id}`, { note: 'big one' });
