@@ -146,8 +146,8 @@ export interface LowStock { name: string; empty: boolean }
 export async function runningLow(env: Env): Promise<LowStock[]> {
   const r = await env.DB.prepare(
     `SELECT MAX(ingredient_name) AS name, SUM(level_ml + spares * size_ml) AS ml FROM bottles
-     WHERE ingredient_id IN (SELECT b.ingredient_id FROM stock_moves m JOIN bottles b ON b.id = m.bottle_id JOIN items i ON i.id = m.item_id
-       JOIN bar_sessions n ON n.id = i.night_id WHERE n.closed_at IS NULL)
+     WHERE ingredient_id IN (SELECT b.ingredient_id FROM bottles b WHERE EXISTS (SELECT 1 FROM stock_moves m WHERE m.bottle_id = b.id
+       AND m.at >= (SELECT MIN(opened_at) FROM bar_sessions WHERE closed_at IS NULL)))
      GROUP BY ingredient_id HAVING COUNT(level_ml) = COUNT(*) AND ml <= ? ORDER BY name`,
   ).bind(LAST_POUR_ML).all<{ name: string | null; ml: number }>();
   return r.results.filter(x => x.name).map(x => ({ name: x.name!, empty: x.ml === 0 }));

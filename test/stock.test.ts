@@ -379,6 +379,31 @@ describe('running low', () => {
     expect(await low()).toEqual([]);
   });
 
+  it('still warns after the tab that drank it is deleted, but not on the next night', async () => {
+    bottle(RYE, 40);
+    const [id] = await order(menuItem);
+    await to(id!, 'ready');
+    const warning = [{ name: 'Rye', empty: false }];
+    expect(await low()).toEqual(warning);
+    expect((await api('DELETE', `/tabs/${itemNow(id!).tab_id}`, undefined, owner)).status).toBe(200);
+    expect(await low()).toEqual(warning);
+    await api('POST', '/bar/close', { open_items: 'complete' });
+    tick();
+    await api('POST', '/bar/open');
+    expect(await low()).toEqual([]);
+  });
+
+  it('leaves a drink finished at closing time, and counted after the next night opened, out of that night', async () => {
+    const rye = bottle(RYE, 40);
+    await order(menuItem);
+    await api('POST', '/bar/close', { open_items: 'complete' });
+    tick();
+    await api('POST', '/bar/open');
+    await runPosCron(env);
+    expect(level(rye)).toBe(17);
+    expect(await low()).toEqual([]);
+  });
+
   it('never reaches a guest or the public', async () => {
     bottle(RYE, 30);
     const [id] = await order(menuItem);

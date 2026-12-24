@@ -17,7 +17,8 @@ export async function openBar(env: Env, by: Role) {
   if (existing) return existing;
   const id = newId(8);
   try {
-    await env.DB.prepare('INSERT INTO bar_sessions (id, opened_by) VALUES (?, ?)').bind(id, by).run();
+    // The Worker's clock, not the database's: tonight's pours are told by it (runningLow in src/stock.ts).
+    await env.DB.prepare('INSERT INTO bar_sessions (id, opened_at, opened_by) VALUES (?, ?, ?)').bind(id, new Date().toISOString(), by).run();
   } catch (err) {
     if (!/UNIQUE/i.test(String(err))) throw err;
   }
