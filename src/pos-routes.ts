@@ -399,7 +399,9 @@ export function registerPosRoutes(app: Hono<AppEnv>) {
       // The owner merged this tab into another one meanwhile: the phone's key opens that one now, so the round goes there.
       const merged = !first.ok && first.code === 'tab_gone' ? await tabByKey(c.env, c.req.header('X-Tab-Key')!) : null;
       const res = merged && !merged.banned ? await place(merged) : first;
-      return { res, round: res.ok ? await roundView(c.env, res.round.id) : null };
+      // Saved, so one failed read must not cost it its alert.
+      const view = (id: string) => roundView(c.env, id).catch(() => roundView(c.env, id));
+      return { res, round: res.ok ? await view(res.round.id) : null };
     });
     const announce = (send: (round: Round) => Promise<void>) =>
       defer(c, placing.then(({ res, round }) => (res.ok && res.created && round ? send(round) : undefined)));

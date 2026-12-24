@@ -379,7 +379,8 @@ describe('rounds', () => {
     expect(hubEvents().filter(e => e.type === 'round.created')).toHaveLength(1);
   });
 
-  it.each(['the answer to the insert', 'the read right after it'])('announces a saved round when the database loses %s', async lost => {
+  // 0 is the answer to the insert itself, the rest are the reads behind it.
+  it.each([0, 1, 2, 3, 4, 5])('announces a saved round when the database fails once after the insert (call %i)', async failing => {
     await openBar();
     const { key } = await newTab(guest);
     await settle();
@@ -389,8 +390,9 @@ describe('rounds', () => {
     db.batch = async (stmts: unknown[]) => {
       db.batch = batch;
       const out = await batch(stmts);
-      if (lost === 'the answer to the insert') gone();
-      db.prepare = () => { db.prepare = prepare; gone(); };
+      if (!failing) gone();
+      let n = 0;
+      db.prepare = (sql: string) => { if (++n < failing) return prepare.call(db, sql); db.prepare = prepare; return gone(); };
       return out;
     };
     expect((await order(guest, key, [menuItem()])).status).toBe(201);
