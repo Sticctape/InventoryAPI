@@ -32,13 +32,21 @@ export function pourMl(amount: unknown, units: unknown): number {
 }
 
 /** What a drink should have on record. undefined: leave it alone. */
-export function wantedPour(item: Pick<ItemRow, 'status' | 'type' | 'cocktail_slug' | 'made_slug' | 'made_name'>): string | null | undefined {
-  // Declined or cancelled after Ready: the drink was still made, so its pours stay gone.
-  if (item.status === 'declined' || item.status === 'cancelled') return undefined;
-  if (item.status !== 'ready' && item.status !== 'completed') return null;
+export function wantedPour(item: Pick<ItemRow, 'status' | 'cocktail_slug' | 'made_slug' | 'made_name' | 'ready_at' | 'poured'>): string | null | undefined {
   // A name without a recipe means something else was made, and nobody knows what went into it.
-  return item.made_slug ?? (item.made_name ? '' : item.cocktail_slug ?? '');
+  const recipe = item.made_slug ?? (item.made_name ? '' : item.cocktail_slug ?? '');
+  // Declined or cancelled after Ready: the drink was still made, so its pours stay gone, or are counted now if that never happened.
+  if (item.status === 'declined' || item.status === 'cancelled') return item.ready_at && item.poured === null ? recipe : undefined;
+  if (item.status !== 'ready' && item.status !== 'completed') return null;
+  return recipe;
 }
+
+// Drinks where wantedPour() differs from what is on record. Must say exactly the same as wantedPour(): a drink picked
+// here that syncStock() then leaves alone is picked on every run, and a few of those keep all others from being counted.
+const UNCOUNTED = `((status IN ('ready','completed')
+    AND poured IS NOT COALESCE(made_slug, CASE WHEN made_name <> '' THEN '' END, cocktail_slug, ''))
+  OR (status IN ('declined','cancelled') AND ready_at <> '' AND poured IS NULL)
+  OR (status IN ('received','making','needs_reply') AND poured IS NOT NULL))`;
 
 type Stocked = Pick<BottleRow, 'id' | 'ingredient_id' | 'size_ml' | 'level_ml' | 'spares'>;
 const left = (b: Stocked) => (b.level_ml ?? 0) + b.spares * b.size_ml;
@@ -130,11 +138,10 @@ export async function stockChanged(env: Env, itemId: string): Promise<void> {
   }
 }
 
-/** Drinks nobody counted yet: the homelab was down, the Worker was stopped early, or closing the bar completed them. */
+/** Drinks not counted yet, or for the wrong recipe: the homelab was down, the Worker was stopped early, or closing the bar completed them. */
 export async function catchUpStock(env: Env): Promise<number> {
   const rows = (await env.DB.prepare(
-    `SELECT id FROM items WHERE created_at > ? AND ((status IN ('ready','completed') AND poured IS NULL)
-       OR (status IN ('received','making','needs_reply') AND poured IS NOT NULL)) ORDER BY status_at LIMIT ?`,
+    `SELECT id FROM items WHERE created_at > ? AND ${UNCOUNTED} ORDER BY status_at LIMIT ?`,
   ).bind(new Date(Date.now() - CATCH_UP_MS).toISOString(), CATCH_UP_PER_RUN).all<{ id: string }>()).results;
   for (const { id } of rows) await stockChanged(env, id);
   return rows.length;

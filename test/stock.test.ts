@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { app } from '../src/app';
 import { runPosCron } from '../src/cron';
 import type { Env } from '../src/env';
-import { planPours, pourMl, syncStock } from '../src/stock';
+import { catchUpStock, planPours, pourMl, syncStock, wantedPour } from '../src/stock';
 import { MENU, SPEC_COCKTAIL, makeEnv } from './helpers';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -352,6 +352,78 @@ describe('never in the way', () => {
     await runPosCron(env);
     expect(level(rye)).toBe(750);
     expect(recipeReads).toBe(1);
+  });
+});
+
+describe('catching up', () => {
+  const cron = async (times = 3) => { for (let k = 0; k < times; k++) await runPosCron(env); };
+
+  it('counts what was really made when the first recount failed', async () => {
+    recipes.set('boulevardier-1', { ...SPEC_COCKTAIL, id: 43, slug: 'boulevardier-1', name: 'Boulevardier', ingredients: [{ ingredient: { id: CAMPARI }, amount: 30, units: 'ml' }] });
+    const [rye, campari] = [bottle(RYE, 750), bottle(CAMPARI, 500)];
+    const [id] = await order(menuItem);
+    await to(id!, 'ready');
+    // The route's own lookup works, then the homelab drops out before the bottles are counted.
+    const online = globalThis.fetch;
+    let gone = true;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (gone && String(input).endsWith('/cocktails/boulevardier-1')) throw new TypeError('offline');
+      return online(input, init);
+    });
+    expect((await api('POST', `/items/${id}/made`, { slug: 'boulevardier-1' })).status).toBe(200);
+    expect([level(rye), level(campari)]).toEqual([727, 500]);
+    gone = false;
+    await cron();
+    expect([level(rye), level(campari)]).toEqual([750, 470]);
+  });
+
+  it('counts a drink that was made while the homelab was down and then declined, once', async () => {
+    const rye = bottle(RYE, 750);
+    const [id] = await order(menuItem);
+    down = true;
+    await to(id!, 'ready');
+    await to(id!, 'declined');
+    down = false;
+    await cron();
+    expect(level(rye)).toBe(727);
+    await to(id!, 'received'); // reopened: not made after all
+    expect(level(rye)).toBe(750);
+  });
+
+  it('never counts a drink that was declined before it was made, or after Ready was taken back', async () => {
+    const rye = bottle(RYE, 750);
+    const [a, b] = await order(menuItem, menuItem);
+    await to(a!, 'making');
+    await to(a!, 'declined');
+    down = true;
+    await to(b!, 'ready');
+    await to(b!, 'making');
+    await to(b!, 'declined');
+    down = false;
+    await cron();
+    expect(level(rye)).toBe(750);
+  });
+
+  // Three drinks that are looked at on every run and never settle would keep all others from being counted.
+  it('looks at exactly the drinks that need it, and never again once they are settled', async () => {
+    const [id] = await order(menuItem);
+    const set = raw().prepare('UPDATE items SET status = ?, cocktail_slug = ?, made_slug = ?, made_name = ?, ready_at = ?, poured = ? WHERE id = ?');
+    let looked = 0;
+    for (const status of ['received', 'making', 'needs_reply', 'ready', 'completed', 'declined', 'cancelled']) {
+      for (const slug of [SLUG, null]) for (const made of ['deleted-9', '', null]) for (const name of ['Something else', '', null]) {
+        for (const ready of [new Date().toISOString(), null]) for (const poured of [SLUG, 'deleted-9', '', null]) {
+          set.run(status, slug, made, name, ready, poured, id!);
+          const what = JSON.stringify([status, slug, made, name, ready, poured]);
+          const want = wantedPour(itemNow(id!));
+          expect(await catchUpStock(env), what).toBe(want === undefined || want === poured ? 0 : 1);
+          if (want !== undefined) expect(itemNow(id!).poured, what).toBe(want);
+          else expect(itemNow(id!).poured, what).toBe(poured);
+          expect(await catchUpStock(env), `${what} again`).toBe(0);
+          looked++;
+        }
+      }
+    }
+    expect(looked).toBe(7 * 2 * 3 * 3 * 2 * 4);
   });
 });
 
