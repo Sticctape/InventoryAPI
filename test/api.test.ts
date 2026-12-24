@@ -169,6 +169,12 @@ describe('bar', () => {
   });
 });
 
+it("reads Bar Assistant's HTML-escaped texts as plain text, once", () => {
+  const c = fromBa({ ...SPEC_COCKTAIL, description: 'Cody&#039;s &quot;house&quot; pour', garnish: 'Orange &amp; clove', instructions: 'Stir &lt; 30 s. &amp;lt;b&amp;gt;' });
+  expect([c.description, c.garnish, c.instructions]).toEqual([`Cody's "house" pour`, 'Orange & clove', 'Stir < 30 s. &lt;b&gt;']);
+  expect(fromBa({ ...SPEC_COCKTAIL, description: "Cody's & co", garnish: null })).toMatchObject({ description: "Cody's & co", garnish: null });
+});
+
 describe('fromBa dilution', () => {
   it('passes a sane percentage and nulls anything else', () => {
     const at = (method: unknown) => fromBa({ ...SPEC_COCKTAIL, method }).dilution_percentage;
