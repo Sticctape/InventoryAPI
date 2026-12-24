@@ -25,7 +25,12 @@ const booksLast = (a: BooksAsk) => `unlocks:books:last:${[...a.types].sort().joi
 const CREATOR_TIMEOUT_MS = 10_000;
 const SUBS_KEY = 'unlocks:subs';
 const SUBS_TTL = 90 * 24 * 3600;
-const MAX_READS = 40;                  // cocktails read one by one per request; the rest follow on the next visit
+// Cocktails are read one by one, as many as fit; the rest follow on the next visit. A free Worker gets 50 outside calls
+// per request and edge cache calls count too, so a list page costs up to PAGE_CALLS (see baGet). One is for the creator.
+const MAX_CALLS = 45;
+const PAGE_CALLS = 5;
+const PAGE_SIZE = 100;
+const MIN_READS = 3;                   // so a library of 9 pages still gets there
 const MAX_HIDDEN = 200;
 const BRING = 5;
 const BRING_TYPES: BottleType[] = ['spirit', 'liqueur', 'wine', 'bitters'];
@@ -35,7 +40,7 @@ const BRING_TYPES: BottleType[] = ['spirit', 'liqueur', 'wine', 'bitters'];
 async function pages(env: Env, path: string): Promise<any[]> {
   const out: any[] = [];
   for (let page = 1; page <= 20; page++) {
-    const r = await baGet<any>(env, `${path}&per_page=100&page=${page}`, { snapshot: true });
+    const r = await baGet<any>(env, `${path}&per_page=${PAGE_SIZE}&page=${page}`, { snapshot: true });
     out.push(...(r.data ?? []));
     if (page >= Number(r.meta?.last_page ?? 1)) break;
   }
@@ -66,16 +71,17 @@ export function bottleType(name: string, above: string[], strength: number): Bot
   return strength >= 15 ? 'liqueur' : strength >= 8 ? 'wine' : 'other';
 }
 
-export interface OurBar { engine: BarEngine; shelf: string[]; cards: Map<string, { name: string; thumb: string | null; placeholder: string | null }> }
+export interface OurBar { engine: BarEngine; shelf: string[]; unread: number; cards: Map<string, { name: string; thumb: string | null; placeholder: string | null }> }
 
 // Substitutes per recipe line: { cocktail id: { at: updated_at, subs: { ingredient id: [substitute ids] } } }
 type SubsMemo = Record<string, { at: string; subs: Record<string, number[]> }>;
 
 /**
  * Bar Assistant only lists substitutes on a cocktail's own page, so the drinks we can't make yet are read one by one
- * and remembered until they are edited. A drink that can't be read just counts without its substitutes.
+ * and remembered until they are edited. A drink that isn't read yet just counts without its substitutes, so the answer
+ * says how many there are.
  */
-async function substitutes(c: C, cocktails: any[]): Promise<SubsMemo> {
+async function substitutes(c: C, cocktails: any[], most: number): Promise<{ subs: SubsMemo; unread: number }> {
   const { env } = c;
   const saved: SubsMemo = JSON.parse(await env.CACHE.get(SUBS_KEY) ?? '{}');
   const memo: SubsMemo = {};
@@ -86,8 +92,8 @@ async function substitutes(c: C, cocktails: any[]): Promise<SubsMemo> {
     if (known && known.at === String(x.updated_at)) memo[x.id] = known;
     else unread.push(x);
   }
-  const reads = await Promise.allSettled(unread.slice(0, MAX_READS).map(async x => {
-    const full = await baGet<any>(env, `/cocktails/${encodeURIComponent(x.id)}`);
+  const reads = await Promise.allSettled(unread.slice(0, most).map(async x => {
+    const full = await baGet<any>(env, `/cocktails/${encodeURIComponent(x.id)}`, { edge: false });
     const subs: Record<string, number[]> = {};
     for (const i of (full.data ?? full).ingredients ?? []) {
       const ids = (i.substitutes ?? []).map((s: any) => Number(s?.ingredient?.id)).filter((n: number) => n > 0);
@@ -95,8 +101,9 @@ async function substitutes(c: C, cocktails: any[]): Promise<SubsMemo> {
     }
     memo[x.id] = { at: String(x.updated_at), subs };
   }));
-  if (reads.some(r => r.status === 'fulfilled')) defer(c, env.CACHE.put(SUBS_KEY, JSON.stringify(memo), { expirationTtl: SUBS_TTL }));
-  return memo;
+  const read = reads.filter(r => r.status === 'fulfilled').length;
+  if (read) defer(c, env.CACHE.put(SUBS_KEY, JSON.stringify(memo), { expirationTtl: SUBS_TTL }));
+  return { subs: memo, unread: unread.length - read };
 }
 
 export async function ourBar(c: C): Promise<OurBar> {
@@ -105,10 +112,12 @@ export async function ourBar(c: C): Promise<OurBar> {
     pages(env, `/cocktails?bar_id=${encodeURIComponent(env.BA_BAR)}&include=${COCKTAIL_INCLUDES}`),
     ingredientPages(env),
   ]);
-  return buildBar(cocktails, ingredients, await substitutes(c, cocktails));
+  const read = [cocktails, ingredients].reduce((n, list) => n + Math.max(1, Math.ceil(list.length / PAGE_SIZE)), 0);
+  const { subs, unread } = await substitutes(c, cocktails, Math.max(MIN_READS, MAX_CALLS - 1 - PAGE_CALLS * read));
+  return { ...buildBar(cocktails, ingredients, subs), unread };
 }
 
-export function buildBar(cocktails: any[], ingredients: any[], subs: SubsMemo): OurBar {
+export function buildBar(cocktails: any[], ingredients: any[], subs: SubsMemo): Omit<OurBar, 'unread'> {
   const names = new Map<number, string>(ingredients.map(i => [Number(i.id), String(i.name)]));
   const list: BarIngredient[] = ingredients.map(i => {
     const ancestors = (String(i.materialized_path ?? '').match(/\d+/g) ?? []).map(Number).filter(a => a !== Number(i.id));
@@ -235,7 +244,7 @@ export function registerUnlockRoutes(app: Hono<AppEnv>) {
     const hide = hidden.map(h => h.key);
     const common = { source, hidden: hidden.map(({ key, label }) => ({ key, label })), shelf_count: bar.shelf.length, bottles: bar.engine.missingNames() };
     if (source === 'ours') {
-      return ok(c, { ...common, stale: false, as_of: null, unknown_shelf: [], ...withCards(bar.engine.report({ hide, types, groceries }), bar.cards) });
+      return ok(c, { ...common, stale: false, as_of: null, unknown_shelf: [], recipes_unread: bar.unread, ...withCards(bar.engine.report({ hide, types, groceries }), bar.cards) });
     }
     if (!bar.shelf.length) return fail(c, 409, 'empty_shelf', 'Nothing is marked in stock in Bar Assistant yet');
     try {
@@ -267,7 +276,7 @@ export function registerUnlockRoutes(app: Hono<AppEnv>) {
     }
     // A brand Bar Assistant has never heard of still counts as its kind: the books know Tanqueray is a gin.
     const match = bar.engine.find(asked) ?? (fromBooks ? bar.engine.find(fromBooks.label) : null);
-    return ok(c, { asked, ours: match ? withCards(bar.engine.whatIf(match, groceries), bar.cards) : null, books: fromBooks, books_offline: booksError });
+    return ok(c, { asked, ours: match ? withCards(bar.engine.whatIf(match, groceries), bar.cards) : null, books: fromBooks, books_offline: booksError, recipes_unread: bar.unread });
   });
 
   app.post('/unlocks/hidden', async c => {

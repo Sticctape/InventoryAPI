@@ -252,6 +252,87 @@ describe('hidden bottles', () => {
   });
 });
 
+// A free Worker gets 50 outside calls per request, and edge cache calls come out of the same 50. Nothing local enforces that.
+describe('stays inside the calls a free Worker gets', () => {
+  let calls: number;
+  let edge: Map<string, string>;
+  let bar: { ingredients: number; drinks: number; makeable: number };
+  const spend = () => { if (++calls > 50) throw new Error('Too many subrequests.'); };
+  // Every drink we can't make lacks bottle 300, or bottle 301 by its own page only: a substitute.
+  const drink = (n: number, detail: boolean) => ({
+    ...SPEC_COCKTAIL, id: 1000 + n, slug: `drink-${n}`, name: `Drink ${n}`, images: [], updated_at: 'v1', in_bar_shelf: n < bar.makeable,
+    ingredients: [{ ingredient: { id: n < bar.makeable ? 1 : 300, name: 'x' }, ...(detail ? { substitutes: [{ ingredient: { id: 301 } }] } : {}) }],
+  });
+  const cut = <T>(all: T[], url: URL) => {
+    const page = Number(url.searchParams.get('page'));
+    return Response.json({ data: all.slice((page - 1) * 100, page * 100), meta: { last_page: Math.ceil(all.length / 100) } });
+  };
+  const visit = async (path: string, token = owner) => {
+    edge.clear(); // more than two minutes later
+    calls = 0;
+    const r = await get(path, token);
+    return { ...r, calls };
+  };
+  const via301 = (body: any) => body.singles.find((b: any) => b.key === '301')?.unlocks ?? 0;
+
+  beforeEach(() => {
+    bar = { ingredients: 367, drinks: 55, makeable: 34 }; // the real bar's size
+    edge = new Map();
+    calls = 0;
+    vi.stubGlobal('caches', { default: {
+      match: async (q: Request) => { spend(); const hit = edge.get(q.url); return hit === undefined ? undefined : new Response(hit); },
+      put: async (q: Request, r: Response) => { spend(); edge.set(q.url, await r.text()); },
+    } });
+    const small = globalThis.fetch;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      spend();
+      const url = new URL(String(input));
+      const one = /^\/api\/cocktails\/(\d+)$/.exec(url.pathname);
+      if (one) { reads.push(one[1]!); return Response.json({ data: drink(Number(one[1]) - 1000, true) }); }
+      if (url.pathname === '/api/cocktails') return cut(Array.from({ length: bar.drinks }, (_, n) => drink(n, false)), url);
+      if (url.pathname === '/api/ingredients') {
+        return cut(Array.from({ length: bar.ingredients }, (_, i) => ({ id: i + 1, name: `Bottle ${i + 1}`, strength: 40, in_bar_shelf: i < 165 })), url);
+      }
+      return small(input, init);
+    });
+    return () => { vi.unstubAllGlobals(); };
+  });
+
+  it('on the first visit to every list, with room to spare', async () => {
+    for (const path of ['/unlocks', '/unlocks?source=books', '/unlocks/what-if?bottle=sweet%20vermouth', '/unlocks/bring']) {
+      await env.CACHE.delete('unlocks:subs');
+      const r = await visit(path);
+      expect(r.status, path).toBe(200);
+      expect(r.calls, path).toBeLessThanOrEqual(45);
+      if (path.includes('what-if')) expect(r.body.books_offline).toBe(false);
+    }
+    expect(creatorBodies.length).toBe(3); // every list that needs the books reached them
+  });
+
+  it('reads the rest on the next visit, and says how many are left until then', async () => {
+    const first = await visit('/unlocks');
+    expect(first.body.recipes_unread).toBeGreaterThan(0);
+    expect(via301(first.body)).toBe(21 - first.body.recipes_unread);
+    expect((await visit('/unlocks/what-if?bottle=bottle%20301')).body).toMatchObject({ recipes_unread: 0, ours: { unlocks: 21 } });
+    const next = await visit('/unlocks');
+    expect(next.body.recipes_unread).toBe(0);
+    expect(via301(next.body)).toBe(21);
+    expect(new Set(reads).size).toBe(reads.length); // none twice
+  });
+
+  it('still gets there with a much bigger library', async () => {
+    bar = { ingredients: 690, drinks: 110, makeable: 100 };
+    let left = 10;
+    for (let n = 0; left && n < 5; n++) {
+      const r = await visit('/unlocks?source=books');
+      expect(r.status).toBe(200);
+      expect(r.calls).toBeLessThan(50);
+      left = (await visit('/unlocks')).body.recipes_unread;
+    }
+    expect(left).toBe(0);
+  });
+});
+
 describe('who sees what', () => {
   it('keeps the full page to the owner', async () => {
     for (const [method, path] of [['GET', '/unlocks'], ['GET', '/unlocks?source=books'], ['GET', '/unlocks/what-if?bottle=gin'], ['POST', '/unlocks/hidden']] as const) {

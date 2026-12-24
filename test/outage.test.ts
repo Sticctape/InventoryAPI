@@ -32,7 +32,7 @@ beforeEach(() => {
     return new Promise((_, reject) => init?.signal?.addEventListener('abort', () => reject(init.signal!.reason)));
   });
 });
-afterEach(() => { vi.unstubAllGlobals(); BA_TIMING.timeoutMs = normalTimeout; });
+afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); BA_TIMING.timeoutMs = normalTimeout; });
 
 describe('Bar Assistant is down', () => {
   it('still says the bar is open and still takes a round', async () => {
@@ -80,4 +80,13 @@ describe('Bar Assistant hangs', () => {
     expect((await call('GET', '/menu')).status).toBe(200);
     expect(menuCalls()).toBe(tried);
   });
+});
+
+it('keeps a good answer when the copy for later is refused', async () => {
+  const refuse = async () => { throw new Error('Too many subrequests.'); };
+  vi.stubGlobal('caches', { default: { match: refuse, put: refuse } });
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  const r = await call('GET', '/menu');
+  expect(r.status).toBe(200);
+  expect(JSON.stringify(await r.json())).toContain('Final Ward');
 });

@@ -29,18 +29,24 @@ function edgeCache(): Cache | null {
   return typeof caches !== 'undefined' ? (caches as unknown as { default: Cache }).default : null;
 }
 
+/** The copies only save time: one that is refused (a free Worker gets 50 calls per request, these included) must not cost us a good answer. */
+async function spare<T>(work: () => Promise<T>): Promise<T | undefined> {
+  try { return await work(); } catch (err) { console.error('Copy skipped', err); return undefined; }
+}
+
 /**
  * GET a Bar Assistant endpoint (path after /api, e.g. `/menu?bar_id=1`) with the read-only token.
  * The bar itself stays private in Bar Assistant; only this Worker decides what the public sees.
  * Order of preference: edge cache -> live BA -> KV last-good snapshot (homelab down).
  * `snapshot` paths are also stored in KV so the site keeps working through outages.
+ * Outside calls: up to 5 with `snapshot` (PAGE_CALLS in unlocks.ts), 3 without, 1 with `edge: false`, 1 for an edge copy.
  */
-export async function baGet<T = unknown>(env: Env, path: string, opts: { snapshot?: boolean } = {}): Promise<T> {
+export async function baGet<T = unknown>(env: Env, path: string, opts: { snapshot?: boolean; edge?: false } = {}): Promise<T> {
   const url = `${env.BA_URL.replace(/\/$/, '')}/api${path}`;
   const cacheKey = new Request(`https://ba-cache.internal${path}`);
-  const cache = edgeCache();
+  const cache = opts.edge === false ? null : edgeCache();
 
-  const hit = await cache?.match(cacheKey);
+  const hit = cache && await spare(() => cache.match(cacheKey));
   if (hit) return hit.json() as Promise<T>;
 
   if (opts.snapshot && Date.now() < hangingUntil) {
@@ -59,10 +65,10 @@ export async function baGet<T = unknown>(env: Env, path: string, opts: { snapsho
   }
 
   if (resp && resp.ok) {
-    await cache?.put(cacheKey, new Response(body, {
+    if (cache) await spare(() => cache.put(cacheKey, new Response(body, {
       headers: { 'Content-Type': 'application/json', 'Cache-Control': `max-age=${EDGE_TTL}` },
-    }));
-    if (opts.snapshot) await maybeSnapshot(env, path, body, cache);
+    })));
+    if (opts.snapshot) await spare(() => maybeSnapshot(env, path, body, cache));
     return JSON.parse(body) as T;
   }
 
