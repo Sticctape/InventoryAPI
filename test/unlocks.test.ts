@@ -43,7 +43,7 @@ const DRINKS: [number, string, Line[]][] = [
 let env: Env;
 let stock: Set<number>;
 let down: boolean;
-let creator: 'ok' | 'down';
+let creator: 'ok' | 'down' | { says: string }; // says: a 200 with something else, like a proxy's own page
 let creatorBodies: any[];
 let reads: string[];
 let pending: Promise<unknown>[];
@@ -95,6 +95,7 @@ beforeEach(async () => {
     const url = new URL(String(input));
     if (url.host === 'creator.test') {
       if (creator === 'down') throw new Error('offline');
+      if (creator !== 'ok') return new Response(creator.says);
       const body = JSON.parse(String(init?.body));
       creatorBodies.push(body);
       const known = /vermouth|tanqueray/i.test(body.what_if ?? '');
@@ -211,6 +212,22 @@ describe('the books', () => {
     await api('POST', '/unlocks/hidden', { source: 'books', key: 'sweet_vermouth', label: 'sweet vermouth', hidden: true }, owner);
     const { body } = await get('/unlocks?source=books');
     expect([body.stale, ...body.singles.map((b: any) => b.key)]).toEqual([true, 'dry_vermouth', 'aquavit']);
+  });
+
+  it('treats a page that is not the answer as offline, and never keeps it', async () => {
+    const junk = ['<!DOCTYPE html><title>Welcome</title>', '', '[]', '{"status":"starting"}', '{"drinks_total":0,"makeable_now":0,"singles":[]}'];
+    for (const says of junk) {
+      creator = { says };
+      expect((await get('/unlocks?source=books')).body.code, says).toBe('books_offline');
+      expect((await get('/unlocks/what-if?bottle=sweet+vermouth')).body, says).toMatchObject({ books: null, books_offline: true, ours: { unlocks: 2 } });
+    }
+    creator = 'ok';
+    expect((await get('/unlocks?source=books')).body).toMatchObject({ stale: false, makeable_now: 300 });
+    stock.add(12);
+    for (const says of junk) {
+      creator = { says };
+      expect((await get('/unlocks?source=books')).body, says).toMatchObject({ stale: true, makeable_now: 300 });
+    }
   });
 
   it('needs something on the shelf', async () => {

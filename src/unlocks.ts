@@ -193,8 +193,10 @@ async function books(c: C, shelf: string[], ask: BooksAsk): Promise<BooksAnswer>
   const saved = await env.CACHE.get(key);
   if (saved) return { ...JSON.parse(saved), stale: false };
   try {
-    const report = booksView(await creatorFetch(env, '/v1/unlocks', { method: 'POST', body, timeoutMs: CREATOR_TIMEOUT_MS }));
-    const answer = { report, as_of: new Date().toISOString() };
+    const raw = await creatorFetch(env, '/v1/unlocks', { method: 'POST', body, timeoutMs: CREATOR_TIMEOUT_MS });
+    // A 200 without any drinks is some other page answering, a proxy's for one: not an answer, and nothing to keep.
+    if (!(raw?.drinks_total > 0)) throw new CreatorError(502, 'Not a book list');
+    const answer = { report: booksView(raw), as_of: new Date().toISOString() };
     const text = JSON.stringify(answer);
     defer(c, env.CACHE.put(key, text, { expirationTtl: BOOKS_TTL }));
     if (!ask.what_if) defer(c, env.CACHE.put(booksLast(ask), text, { expirationTtl: BOOKS_LAST_TTL }));
