@@ -7,7 +7,7 @@ import type { Env, Role } from './env';
 import { type DrinkOptions, type OptionsView, optionsView, parseStored } from './item-options';
 import { newId } from './nights';
 import { type PartyInfo, livePartyInfo } from './parties';
-import { PIN_IP_WINDOW_MS, PIN_LOCK_WINDOW_MS, type TabRow, drinksTonight } from './tabs';
+import { PIN_IP_WINDOW_MS, PIN_LOCK_WINDOW_MS, type TabRow, drinksTonight, getTab } from './tabs';
 
 export type ItemStatus = 'received' | 'making' | 'needs_reply' | 'ready' | 'completed' | 'declined' | 'cancelled';
 export type Actor = Role | 'guest' | 'system';
@@ -390,7 +390,7 @@ export interface NewItem {
 
 export type CreateRoundResult =
   | { ok: true; created: boolean; round: RoundRow }
-  | { ok: false; code: 'closed' | 'paused' | 'unavailable' | 'custom_limit' | 'too_many_open' | 'conflict' };
+  | { ok: false; code: 'closed' | 'paused' | 'unavailable' | 'custom_limit' | 'too_many_open' | 'conflict' | 'tab_gone' };
 
 export async function roundByKey(env: Env, tabId: string, key: string) {
   return env.DB.prepare('SELECT * FROM rounds WHERE tab_id = ? AND idempotency_key = ?').bind(tabId, key).first<RoundRow>();
@@ -408,6 +408,7 @@ export async function openCounts(env: Env, tabId: string) {
 // Inserts the round and its items in one transaction. The insert itself re-checks that the night is
 // open and not paused, that no slug got 86'd, and the per-tab limits, so a race between the checks in
 // the route and this write cannot slip past them. A duplicate idempotency key returns the original.
+// tab_gone: the owner deleted the tab, or merged it into another one, after it was read.
 export async function createRound(env: Env, o: {
   night: NightRow; tab: TabRow; role: Role; key: string; items: NewItem[]; exemptFromCap: boolean;
 }): Promise<CreateRoundResult> {
@@ -443,8 +444,12 @@ export async function createRound(env: Env, o: {
   });
   try {
     const res = await env.DB.batch(stmts);
-    if ((res[0]?.meta.changes ?? 0) === 1) return { ok: true, created: true, round: (await getRound(env, id))! };
+    if ((res[0]?.meta.changes ?? 0) === 1) {
+      const round = await getRound(env, id);
+      return round ? { ok: true, created: true, round } : { ok: false, code: 'tab_gone' };
+    }
   } catch (err) {
+    if (/FOREIGN KEY/i.test(String(err)) && !(await getTab(env, o.tab.id))) return { ok: false, code: 'tab_gone' };
     if (!/UNIQUE/i.test(String(err))) throw err;
     const existing = await roundByKey(env, o.tab.id, o.key);
     if (existing) return { ok: true, created: false, round: existing };

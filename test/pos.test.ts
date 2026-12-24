@@ -379,6 +379,74 @@ describe('rounds', () => {
     expect(hubEvents().filter(e => e.type === 'round.created')).toHaveLength(1);
   });
 
+  describe('while the owner removes its tab', () => {
+    // Runs `meanwhile` between the round request reading its tab and writing the round.
+    async function orderDuring(key: string, idemKey: string, meanwhile: () => Promise<{ status: number }>) {
+      const real = globalThis.fetch;
+      let reading = () => {}, answer = () => {};
+      const read = new Promise<void>(r => { reading = r; });
+      const gate = new Promise<void>(r => { answer = r; });
+      vi.stubGlobal('fetch', async (...a: Parameters<typeof fetch>) => { vi.stubGlobal('fetch', real); reading(); await gate; return real(...a); });
+      const sending = order(guest, key, [menuItem()], idemKey);
+      await read;
+      expect((await meanwhile()).status).toBe(200);
+      answer();
+      const r = await sending;
+      await settle();
+      return r;
+    }
+    const roundTabs = () => raw().prepare('SELECT tab_id FROM rounds').all().map((r: any) => r.tab_id);
+
+    it('deleted: asks for a new tab, saves and announces nothing', async () => {
+      await openBar();
+      const { key, tab } = await newTab(guest);
+      const r = await orderDuring(key, 'deleted-key-1', () => json('DELETE', `/tabs/${tab.id}`, undefined, { token: owner }));
+      expect([r.status, r.body.code]).toEqual([401, 'tab_required']);
+      expect(roundTabs()).toEqual([]);
+      expect(ntfyCalls).toEqual([]);
+    });
+
+    it('deleted right behind the insert: the same answer, not an empty round', async () => {
+      await openBar();
+      const { key, tab } = await newTab(guest);
+      const db = env.DB as any;
+      const batch = db.batch;
+      db.batch = async (stmts: unknown[]) => {
+        db.batch = batch;
+        const out = await batch(stmts);
+        await json('DELETE', `/tabs/${tab.id}`, undefined, { token: owner });
+        return out;
+      };
+      const r = await order(guest, key, [menuItem()]);
+      await settle();
+      expect([r.status, r.body.code]).toEqual([401, 'tab_required']);
+      expect(ntfyCalls).toEqual([]);
+    });
+
+    it('merged: the round lands once on the tab the phone belongs to now', async () => {
+      await openBar();
+      const a = await newTab(guest, 'Ann');
+      const b = await newTab(guest, 'Bob');
+      const merge = () => json('POST', `/tabs/${a.tab.id}/merge`, { into: b.tab.id }, { token: owner });
+      const r = await orderDuring(a.key, 'merged-key-1', merge);
+      expect([r.status, r.body.round.tab.name]).toEqual([201, 'Bob']);
+      expect((await order(guest, a.key, [menuItem()], 'merged-key-1')).status).toBe(200);
+      await settle();
+      expect(roundTabs()).toEqual([b.tab.id]);
+      expect(ntfyCalls.map(n => n.body)).toEqual([`Bob #${b.tab.code}: Final Ward`]);
+    });
+
+    it('merged into a banned tab: says that tab is closed', async () => {
+      await openBar();
+      const a = await newTab(guest, 'Ann');
+      const b = await newTab(guest, 'Bob');
+      await json('PATCH', `/tabs/${b.tab.id}`, { banned: true }, { token: owner });
+      const r = await orderDuring(a.key, 'banned-key-1', () => json('POST', `/tabs/${a.tab.id}/merge`, { into: b.tab.id }, { token: owner }));
+      expect([r.status, r.body.code]).toEqual([403, 'tab_banned']);
+      expect(roundTabs()).toEqual([]);
+    });
+  });
+
   it('a plain round gets a normal-priority ntfy', async () => {
     await openBar();
     const { key } = await newTab(guest, 'Al');

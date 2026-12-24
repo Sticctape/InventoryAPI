@@ -386,21 +386,29 @@ export function registerPosRoutes(app: Hono<AppEnv>) {
     if (counts.customs + customs > MAX_OPEN_CUSTOM_PER_TAB) return refuse(409, 'custom_limit', roundErrors.custom_limit[1]);
     if (!exempt && counts.items + items.length > MAX_OPEN_ITEMS_PER_TAB) return refuse(429, 'too_many_open', roundErrors.too_many_open[1]);
 
+    const place = (on: TabRow) => createRound(c.env, { night, tab: on, role: session.role, key, items, exemptFromCap: exempt });
     // Handed over whole before the insert is done: a phone that drops its connection stops the rest of this handler, and a
     // saved round must still reach the queue and the owner's phone. Only the request that created it announces it.
-    const placing = createRound(c.env, { night, tab, role: session.role, key, items, exemptFromCap: exempt })
-      .then(async res => ({ res, round: res.ok ? (await roundView(c.env, res.round.id))! : null }));
+    const placing = place(tab).then(async first => {
+      // The owner merged this tab into another one meanwhile: the phone's key opens that one now, so the round goes there.
+      const merged = !first.ok && first.code === 'tab_gone' ? await tabByKey(c.env, c.req.header('X-Tab-Key')!) : null;
+      const res = merged && !merged.banned ? await place(merged) : first;
+      return { res, round: res.ok ? await roundView(c.env, res.round.id) : null };
+    });
     const announce = (send: (round: Round) => Promise<void>) =>
       defer(c, placing.then(({ res, round }) => (res.ok && res.created && round ? send(round) : undefined)));
     announce(round => emit(c.env, 'round.created', { round }));
     announce(round => ntfyRound(c.env, round));
 
     const { res, round } = await placing;
-    if (!res.ok) {
-      const [status, message] = roundErrors[res.code];
-      return refuse(status, res.code, message);
+    if (res.ok && round) return ok(c, { round }, res.created ? 201 : 200);
+    if (res.ok || res.code === 'tab_gone') {
+      // Deleted: the same answer as for any other request with this key.
+      const now = await tabFromHeader(c);
+      return now instanceof Response ? now : fail(c, 409, 'conflict', roundErrors.conflict[1]);
     }
-    return ok(c, { round }, res.created ? 201 : 200);
+    const [status, message] = roundErrors[res.code];
+    return refuse(status, res.code, message);
   });
 
   app.get('/rounds/mine', async c => {
