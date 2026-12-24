@@ -1,11 +1,12 @@
-// Now playing: the bar's current Spotify song, on GET /bar while the bar is open.
+// Now playing: the bar's current Spotify song, on GET /bar while the bar is open, for signed-in people only.
+// Signed out, nothing may hint at it: no field on /bar, and a cover address nobody can guess from the song.
 //
 // One request at a time asks Spotify, at most every CHECK_MS, and D1 shares its answer with everyone. /bar
 // never waits for Spotify: it sends the last answer and refreshes it after the response. Guests' phones never
 // talk to Spotify either, so the album art goes through this Worker.
 import type { Context, Hono } from 'hono';
 import type { AppEnv, Env } from './env';
-import { b64url } from './auth';
+import { b64url, secretCode } from './auth';
 import { defer, jsonBody } from './http';
 import { photoHeaders, readCapped, sniffImageType } from './photos';
 import { fail, needOwner, ok } from './pos-routes';
@@ -48,8 +49,15 @@ interface Row {
 
 const configured = (env: Env) => !!(env.SPOTIFY_CLIENT_ID && env.SPOTIFY_CLIENT_SECRET);
 const readRow = (env: Env) => env.DB.prepare('SELECT * FROM spotify WHERE id = 1').first<Row>();
-const songNow = (row: Row | null): Song | null =>
+// As stored: `art` is Spotify's image id. Everything that leaves the Worker goes through songNow.
+const storedSong = (row: Row | null): Song | null =>
   row?.refresh_token && row.song && (row.song_until ?? 0) > Date.now() ? JSON.parse(row.song) as Song : null;
+// Spotify's image ids are public, so ours must not be one: /song-art/ would answer "is this song playing?" to anyone.
+const artCode = (env: Env, id: string) => secretCode(`song-art:${id}`, env);
+async function songNow(env: Env, row: Row | null): Promise<Song | null> {
+  const song = storedSong(row);
+  return song && { ...song, art: song.art && `${SONG_ART_PREFIX}${await artCode(env, song.art)}` };
+}
 
 // Must match the Spotify app's redirect URI exactly, so it never depends on where the owner came from.
 const redirectUri = (env: Env) => `${env.ALLOWED_ORIGINS.split(',')[0]!.trim()}/now-playing/`;
@@ -85,7 +93,7 @@ async function tokens(env: Env, form: Record<string, string>) {
   };
 }
 
-/** The public song, or null for anything we can't show: paused, an ad, a podcast, a file from the owner's computer. */
+/** The song as we store it, or null for anything we can't show: paused, an ad, a podcast, a file from the owner's computer. */
 export function songFrom(playing: any): { song: Song; left: number } | null {
   const t = playing?.item;
   if (!playing?.is_playing || t?.type !== 'track' || t.is_local || !/^[A-Za-z0-9]{10,40}$/.test(t.id ?? '')) return null;
@@ -99,7 +107,7 @@ export function songFrom(playing: any): { song: Song; left: number } | null {
   return {
     song: {
       title, artists, album: cleanText(t.album?.name, 200),
-      art: art ? `${SONG_ART_PREFIX}${art}` : null,
+      art: art ?? null,
       url: `https://open.spotify.com/track/${t.id}`,
     },
     left: Math.max(0, (Number(t.duration_ms) || 0) - (Number(playing.progress_ms) || 0)),
@@ -148,13 +156,17 @@ async function check(env: Env): Promise<void> {
   }
 }
 
-/** For GET /bar. Any trouble here means no song, never a failed /bar. */
-export async function nowPlaying(c: C, open: boolean): Promise<Song | null> {
+/** For GET /bar: the field for signed-in people, nothing at all for the rest. Trouble here means no song, never a failed /bar. */
+export async function nowPlaying(c: C, open: boolean): Promise<{ now_playing?: Song | null }> {
+  return c.get('session') ? { now_playing: await currentSong(c, open) } : {};
+}
+
+async function currentSong(c: C, open: boolean): Promise<Song | null> {
   if (!open || !configured(c.env)) return null;
   try {
     const row = await readRow(c.env);
     if (row?.refresh_token && row.next_check <= Date.now()) defer(c, check(c.env));
-    return songNow(row);
+    return await songNow(c.env, row);
   } catch (err) {
     console.error('Now playing failed', err);
     return null;
@@ -162,7 +174,8 @@ export async function nowPlaying(c: C, open: boolean): Promise<Song | null> {
 }
 
 // ---------------------------------------------------------------------------
-// Album art: GET /api/v2/song-art/<Spotify image id>, only for the song that is playing
+// Album art: GET /api/v2/song-art/<code>, only for the song that is playing. An <img> can't send a login, so the
+// code is the permission: only signed-in people are told it.
 // ---------------------------------------------------------------------------
 
 export const SONG_ART_PREFIX = '/api/v2/song-art/';
@@ -172,23 +185,27 @@ const DAY = 24 * 3600;
 export async function handleSongArt(req: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
   if (req.method !== 'GET' && req.method !== 'HEAD') return Response.json({ error: 'Method not allowed' }, { status: 405 });
   const url = new URL(req.url);
-  const id = /^[0-9a-f]{40}$/.exec(url.pathname.slice(SONG_ART_PREFIX.length))?.[0];
+  const code = /^[0-9a-f]{40}$/.exec(url.pathname.slice(SONG_ART_PREFIX.length))?.[0];
   const notFound = () => Response.json({ error: 'Not found' }, { status: 404, headers: { 'Cache-Control': 'no-store' } });
-  if (!id) return notFound();
-  const send = (body: BodyInit | null, type: string) =>
-    new Response(req.method === 'HEAD' ? null : body, { headers: photoHeaders(type, `"${id}"`, DAY) });
+  if (!code) return notFound();
+  const send = (body: BodyInit | null, type: string) => {
+    const headers = photoHeaders(type, `"${code}"`, DAY);
+    headers.set('Cache-Control', `private, max-age=${DAY}, immutable`);
+    return new Response(req.method === 'HEAD' ? null : body, { headers });
+  };
 
   const cache = typeof caches !== 'undefined' ? (caches as unknown as { default: Cache }).default : null;
-  const cacheKey = new Request(`${url.origin}${SONG_ART_PREFIX}${id}`);
+  const cacheKey = new Request(`${url.origin}${SONG_ART_PREFIX}${code}`);
   const hit = await cache?.match(cacheKey);
   if (hit) return send(hit.body, hit.headers.get('Content-Type')!);
 
-  if (songNow(await readRow(env))?.art !== `${SONG_ART_PREFIX}${id}`) return notFound();
+  const id = storedSong(await readRow(env))?.art;
+  if (!id || await artCode(env, id) !== code) return notFound();
   const res = await fetch(`https://i.scdn.co/image/${id}`, { redirect: 'manual', signal: AbortSignal.timeout(TIMEOUT_MS) }).catch(() => null);
   const bytes = res?.ok ? await readCapped(res, MAX_ART_BYTES) : null;
   const type = bytes && sniffImageType(bytes);
   if (!bytes || !type) return notFound();
-  if (cache) ctx?.waitUntil(cache.put(cacheKey, new Response(bytes.slice(), { headers: photoHeaders(type, `"${id}"`, DAY) })));
+  if (cache) ctx?.waitUntil(cache.put(cacheKey, new Response(bytes.slice(), { headers: photoHeaders(type, `"${code}"`, DAY) })));
   return send(bytes.slice(), type);
 }
 
@@ -204,7 +221,7 @@ async function status(env: Env) {
     connected,
     ends_at: connected && row.connected_at ? new Date(row.connected_at + APPROVAL_MS).toISOString() : null,
     problem: row?.problem ?? null,
-    song: songNow(row),
+    song: await songNow(env, row),
     redirect_uri: redirectUri(env),
   };
 }

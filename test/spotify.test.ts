@@ -20,6 +20,7 @@ const track = (extra: any = {}, item: any = {}) => ({
 
 let env: Env;
 let owner: string;
+let guest: string;
 let calls: { url: string; auth: string | null; body: string }[];
 let playing: () => Response;
 let token: (form: URLSearchParams) => Response;
@@ -39,9 +40,9 @@ const settle = () => new Promise(r => setTimeout(r, 0));
 const later = (ms: number) => vi.setSystemTime(Date.now() + ms);
 // What a guest sees after /bar has had its chance to refresh the song behind the response.
 async function song() {
-  await api('GET', '/bar');
+  await api('GET', '/bar', undefined, guest);
   await settle(); await settle();
-  return (await api('GET', '/bar')).body.now_playing;
+  return (await api('GET', '/bar', undefined, guest)).body.now_playing;
 }
 async function connect() {
   const { body } = await api('POST', '/spotify/start', undefined, owner);
@@ -67,6 +68,7 @@ beforeEach(async () => {
     return ba.fn(input, init);
   });
   owner = await login('own');
+  guest = await login('cus');
   await api('POST', '/bar/open', undefined, owner);
 });
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
@@ -134,9 +136,9 @@ describe('the song on /bar', () => {
     await connect();
     expect(await song()).toEqual({
       title: 'Smooth Operator', artists: 'Sade, Friend', album: 'Diamond Life',
-      art: `/api/v2/song-art/${ART}`, url: 'https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC',
+      art: expect.stringMatching(/^\/api\/v2\/song-art\/[0-9a-f]{40}$/), url: 'https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC',
     });
-    expect((await api('GET', '/bar')).text).not.toMatch(/Living room|playlist|refresh|access|progress/);
+    expect((await api('GET', '/bar', undefined, guest)).text).not.toMatch(/Living room|playlist|refresh|access|progress/);
   });
 
   it('only shows and only asks while the bar is open', async () => {
@@ -152,7 +154,7 @@ describe('the song on /bar', () => {
     await connect();
     later(CHECK_MS);
     calls = [];
-    await Promise.all(Array.from({ length: 30 }, () => api('GET', '/bar')));
+    await Promise.all(Array.from({ length: 30 }, () => api('GET', '/bar', undefined, guest)));
     await settle();
     expect(spotifyCalls('currently-playing')).toHaveLength(1);
     later(CHECK_MS - 1);
@@ -210,9 +212,40 @@ describe('the song on /bar', () => {
 
   it('works without Spotify set up, and /bar survives a broken table', async () => {
     env.DB.prepare('DROP TABLE spotify').run();
-    const r = await api('GET', '/bar');
+    const r = await api('GET', '/bar', undefined, guest);
     expect(r.status).toBe(200);
     expect(r.body).toMatchObject({ open: true, now_playing: null });
+  });
+});
+
+describe('who sees it', () => {
+  it('is for signed-in people only, every role', async () => {
+    await connect();
+    for (const pw of ['own', 'stf', 'frd', 'cus']) {
+      expect((await api('GET', '/bar', undefined, await login(pw))).body.now_playing).toMatchObject({ title: 'Smooth Operator' });
+    }
+  });
+
+  it('gives a visitor without a valid login nothing at all, and asks Spotify nothing for them', async () => {
+    await connect();
+    later(CHECK_MS);
+    calls = [];
+    for (const who of [undefined, 'not-a-token', `${guest.slice(0, -4)}AAAA`]) {
+      const r = await api('GET', '/bar', undefined, who);
+      expect(r.body.open).toBe(true);
+      expect(r.text).not.toMatch(/now_playing|song|spotify|Smooth|Sade/i);
+    }
+    later(9 * 3600_000);                   // the guest's own login has run out
+    expect((await api('GET', '/bar', undefined, guest)).body).not.toHaveProperty('now_playing');
+    await settle();
+    expect(spotifyCalls()).toHaveLength(0);
+  });
+
+  it('never shows Spotify\'s own image id, which would let anyone test for a song', async () => {
+    const r = await connect();
+    expect(r.text).not.toContain(ART);
+    expect((await song()).art).toMatch(/^\/api\/v2\/song-art\/[0-9a-f]{40}$/);
+    expect(JSON.stringify(await song())).not.toContain(ART);
   });
 });
 
@@ -274,13 +307,15 @@ describe('album art', () => {
 
   it('serves the current song\'s cover and nothing else', async () => {
     await connect();
-    const r = await art(ART);
+    const code = (await song()).art.split('/').pop();
+    const r = await art(code);
     expect(r.status).toBe(200);
+    expect(r.headers.get('Cache-Control')).toMatch(/^private/);
     expect(r.headers.get('Content-Type')).toBe('image/jpeg');
     expect(new Uint8Array(await r.arrayBuffer())).toEqual(JPEG);
     calls = [];
-    for (const id of ['f'.repeat(40), '../x', '', `${ART}0`]) expect((await art(id)).status).toBe(404);
-    expect((await art(ART, 'POST')).status).toBe(405);
+    for (const id of [ART, 'f'.repeat(40), '../x', '', `${code}0`]) expect((await art(id)).status).toBe(404);
+    expect((await art(code, 'POST')).status).toBe(405);
     expect(spotifyCalls()).toHaveLength(0);
     expect(calls).toHaveLength(0);
   });
