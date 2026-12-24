@@ -164,22 +164,22 @@ export async function issueKey(env: Env, tabId: string): Promise<string> {
 
 export async function createTab(env: Env, name: string, pin: string | null): Promise<{ tab: TabRow; key: string }> {
   const id = newId(8);
-  await insertTab(env, { id, name, pin, kiosk: false });
+  if (!(await insertTab(env, { id, name, pin, kiosk: false }))) throw new Error('tab id already in use');
   return { tab: (await getTab(env, id))!, key: await issueKey(env, id) };
 }
 
-// Leaves a tab that already has this id as it is.
-export async function insertTab(env: Env, t: { id: string; name: string; pin: string | null; kiosk: boolean }) {
+// Leaves a tab that already has this id as it is, and says whether a tab was added.
+export async function insertTab(env: Env, t: { id: string; name: string; pin: string | null; kiosk: boolean }): Promise<boolean> {
   const at = now();
   const p = t.pin ? await newPin(t.pin) : { pin_hash: null, pin_salt: null };
   for (let attempt = 0; ; attempt++) {
     const code = randomCode();
     try {
-      await env.DB.prepare(
+      const res = await env.DB.prepare(
         `INSERT INTO tabs (id, name, code, pin_hash, pin_salt, banned, created_at, last_seen_at, kiosk)
          VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?) ON CONFLICT (id) DO NOTHING`,
       ).bind(t.id, t.name, code, p.pin_hash, p.pin_salt, at, at, t.kiosk ? 1 : 0).run();
-      return;
+      return res.meta.changes > 0;
     } catch (err) {
       // Code collision: try another. 31^4 = 923k codes, so this is rare.
       if (attempt >= 20 || !/UNIQUE/i.test(String(err))) throw err;

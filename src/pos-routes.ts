@@ -174,7 +174,7 @@ export interface RoundRequest {
   limiterKey: string; // ORDER_LIMITER counts rounds per this
   items: NewItem[] | string; // parseRoundItems(): a string says what is wrong
   /** For a tab that is only opened once its round is good to go, and dropped again when the round still fails. */
-  openTab?: () => Promise<void>;
+  openTab?: () => Promise<unknown>;
   dropTab?: () => Promise<void>;
 }
 
@@ -240,7 +240,14 @@ export async function submitRound(c: C, o: RoundRequest): Promise<Response> {
   if (!exempt && counts.items + items.length > MAX_OPEN_ITEMS_PER_TAB) return refuse(429, 'too_many_open', roundErrors.too_many_open[1]);
 
   await o.openTab?.();
-  const res = await createRound(c.env, { night, tabId, role, key, items, exemptFromCap: exempt });
+  let res: Awaited<ReturnType<typeof createRound>>;
+  try {
+    res = await createRound(c.env, { night, tabId, role, key, items, exemptFromCap: exempt });
+  } catch (err) {
+    // The round was not saved: do not leave the tab that was opened for it behind.
+    await o.dropTab?.().catch(() => {});
+    throw err;
+  }
   if (!res.ok) {
     await o.dropTab?.();
     const [status, message] = roundErrors[res.code];

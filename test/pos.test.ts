@@ -349,6 +349,15 @@ describe('rounds', () => {
     expect((raw().prepare('SELECT COUNT(*) AS n FROM items').get() as any).n).toBe(1);
   });
 
+  it('a same-key replay gets its round even when the body has gone bad', async () => {
+    await openBar();
+    const { key } = await newTab(guest);
+    const first = await order(guest, key, [menuItem()], 'replay-key-1');
+    const again = await order(guest, key, [], 'replay-key-1');
+    expect(again.status).toBe(200);
+    expect(again.body.round.id).toBe(first.body.round.id);
+  });
+
   it('a plain round gets a normal-priority ntfy', async () => {
     await openBar();
     const { key } = await newTab(guest, 'Al');

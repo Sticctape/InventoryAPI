@@ -76,10 +76,11 @@ export function registerKioskRoutes(app: Hono<AppEnv>) {
     if (k instanceof Response) return k;
     const body = await jsonBody(c);
     const name = cleanText(body?.name, TAB_NAME_MAX);
-    if (!name) return fail(c, 400, 'bad_request', 'Enter a name for the order');
     let items = parseRoundItems(body);
     // The bartender may have a question about a custom drink, and nobody could answer it here.
     if (typeof items !== 'string' && items.some(i => i.type === 'custom')) items = 'Custom drinks are ordered from your own phone or at the bar';
+    // Refusals travel as text, so that a retry of a round that was already sent gets that round before any of them.
+    if (!name) items = 'Enter a name for the order';
     // The tab's id comes from the round's Idempotency-Key, so a retry finds the same tab and with it the same round.
     const tabId = (await sha256Hex(`${k.id}:${c.req.header('Idempotency-Key')?.trim() ?? ''}`)).slice(0, 16).toUpperCase();
     return submitRound(c, {

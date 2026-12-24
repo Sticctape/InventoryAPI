@@ -93,6 +93,29 @@ describe('ordering', () => {
     expect(count('tabs')).toBe(2);
   });
 
+  it('a retry gets its round whatever the body says by then', async () => {
+    const { key } = await setUp();
+    const first = await order(key, 'Mike', [DRINK], 'same-key-3');
+    for (const [name, items] of [['', [DRINK]], ['Someone else', []], ['Mike', [{ type: 'custom', custom: { bartenders_choice: true } }]]] as [unknown, unknown[]][]) {
+      const again = await order(key, name, items, 'same-key-3');
+      expect(again.status).toBe(200);
+      expect(again.body.round.id).toBe(first.body.round.id);
+    }
+    expect((await queue())[0].tab.name).toBe('Mike');
+    expect(count('tabs')).toBe(1);
+  });
+
+  it('a refused order goes through with the same key once it is put right', async () => {
+    const { key } = await setUp();
+    expect((await order(key, '', [DRINK], 'same-key-4')).body.code).toBe('bad_request');
+    await api('POST', '/bar/pause', { token: staff, body: { paused: true } });
+    expect((await order(key, 'Mike', [DRINK], 'same-key-4')).body.code).toBe('paused');
+    await api('POST', '/bar/pause', { token: staff, body: { paused: false } });
+    expect((await order(key, 'Mike', [DRINK], 'same-key-4')).status).toBe(201);
+    expect(count('tabs')).toBe(1);
+    expect(count('rounds')).toBe(1);
+  });
+
   it('the same Idempotency-Key on two kiosks is two rounds', async () => {
     const [a, b] = [await setUp(), await setUp()];
     expect((await order(a.key, 'Mike', [DRINK], 'same-key-1')).status).toBe(201);
@@ -115,6 +138,17 @@ describe('ordering', () => {
     await api('POST', '/bar/close', { token: staff });
     expect((await order(key, 'Mike')).body.code).toBe('closed');
     expect(count('tabs')).toBe(0);
+  });
+
+  it('drops the tab when saving the round fails, and a retry still works', async () => {
+    const { key } = await setUp();
+    const batch = env.DB.batch.bind(env.DB);
+    env.DB.batch = (async () => { throw new Error('D1 is having a moment'); }) as typeof env.DB.batch;
+    expect((await order(key, 'Mike', [DRINK], 'same-key-5')).status).toBe(500);
+    expect(count('tabs')).toBe(0);
+    env.DB.batch = batch;
+    expect((await order(key, 'Mike', [DRINK], 'same-key-5')).status).toBe(201);
+    expect(count('tabs')).toBe(1);
   });
 
   it('drops the tab when the bar closes in the middle of an order', async () => {
