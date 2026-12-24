@@ -159,6 +159,14 @@ describe('GET /menu', () => {
     bottle(3, null); // nobody counted it
     expect((await offered()).swaps).toContain('Citadelle Gin');
   });
+  it('leaves out a finished bottle under its other spelling too, unless there is a full one by that name', async () => {
+    await fillShelf(TWINS);
+    bottle(40, 0);
+    expect((await offered()).swaps).toEqual(['Citadelle Gin']);
+    expect((await order({ base: 'Vida Del Maguey Mezcal' })).body.code).toBe('option_unavailable');
+    bottle(41, 750);
+    expect((await offered()).swaps).toEqual(['Vida Del Maguey Mezcal', 'Citadelle Gin']);
+  });
   it('still answers when the options cannot be worked out', async () => {
     raw().exec('DROP TABLE options_off');
     const r = await api('GET', '/menu', undefined, null);
@@ -290,6 +298,22 @@ describe('owner switches', () => {
     await swapBottle('6', true);
     expect((await offered()).swaps).toEqual(SWAPS);
     expect((await order({ base: 'Del Maguey Vida' })).status).toBe(201);
+  });
+  it('a bottle entered twice goes off under both names, and either switch brings it back', async () => {
+    await fillShelf(TWINS);
+    const mezcals = async () => (await api('GET', '/options', undefined, owner)).body.bottles.filter((b: any) => b.kind === 'mezcal').map((b: any) => [b.id, b.on]);
+    const flip = (bottle_id: string, on: boolean) => api('POST', '/options', { bottle_id, on }, owner);
+    expect((await offered()).swaps).toEqual(['Del Maguey Vida Mezcal', 'Citadelle Gin']);
+    await flip('40', false);
+    expect((await offered()).swaps).toEqual(['Citadelle Gin']);
+    expect((await order({ base: 'Vida Del Maguey Mezcal' })).body.code).toBe('option_unavailable');
+    expect(await mezcals()).toEqual([['40', false], ['41', false]]); // the page shows what guests get
+    await flip('41', true);
+    expect(await mezcals()).toEqual([['40', false], ['41', true]]);
+    expect((await offered()).swaps).toEqual(['Vida Del Maguey Mezcal', 'Citadelle Gin']);
+    await flip('41', false);
+    await flip('40', true);
+    expect((await offered()).swaps).toEqual(['Del Maguey Vida Mezcal', 'Citadelle Gin']);
   });
   it('a bottle that starts off can be switched on', () => {
     const shelf = buildShelf([ing(320, 'Hibiki Harmony Japanese Whisky'), ing(321, 'Citadelle Gin')]);

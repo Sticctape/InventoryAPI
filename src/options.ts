@@ -68,6 +68,8 @@ const canSwap = (b: Shelved) => b.allowed ?? !STARTS_OFF.test(plain(b.name));
 /** Every bottle that has a switch: base spirits in stock. */
 const isBottle = (b: Shelved) => Boolean(b.kind && b.in_stock && !b.category);
 const kindOrder = (b: Shelved) => KINDS.findIndex(k => k[0] === b.kind);
+/** The same for "Vida Del Maguey" and "Del Maguey Vida": one bottle entered twice. */
+const sameWords = (b: Shelved) => plain(b.name).split(' ').sort().join(' ');
 
 const spiritKind = (name: string, above: string[], type: BottleType) => {
   if (type !== 'spirit' || FLAVORED.test(plain(name))) return null;
@@ -110,13 +112,13 @@ async function shelf(env: Env): Promise<Shelved[]> {
   }
 }
 
-/** Ingredients whose every bottle is counted as finished, whatever Bar Assistant still says. */
-async function finished(env: Env): Promise<Set<number>> {
+/** Ingredients we keep bottles of, and whether every one of them is counted as finished, whatever Bar Assistant still says. */
+async function finished(env: Env): Promise<Map<number, boolean>> {
   const r = await env.DB.prepare(
-    `SELECT ingredient_id AS id FROM bottles WHERE ingredient_id IS NOT NULL
-     GROUP BY ingredient_id HAVING COUNT(*) = SUM(level_ml = 0 AND spares = 0)`,
-  ).all<{ id: number }>();
-  return new Set(r.results.map(x => x.id));
+    `SELECT ingredient_id AS id, COUNT(*) = SUM(level_ml = 0 AND spares = 0) AS done FROM bottles
+     WHERE ingredient_id IS NOT NULL GROUP BY ingredient_id`,
+  ).all<{ id: number; done: number | null }>();
+  return new Map(r.results.map(x => [x.id, Boolean(x.done)]));
 }
 
 // ---------------------------------------------------------------------------
@@ -145,12 +147,12 @@ export function offerFor(c: Cocktail, bottles: Shelved[]): Offer | null {
 function swapsFor(kind: string, used: Set<string>, bottles: Shelved[]): string[] {
   const order = (b: Shelved) => (familyOf(b.kind!) === familyOf(kind) ? 0 : KINDS.length) + kindOrder(b);
   const perKind = new Map<string, number>();
-  const seen = new Set<string>(); // "Vida Del Maguey" and "Del Maguey Vida": one bottle entered twice
+  const seen = new Set<string>();
   return bottles
     .filter(b => isBottle(b) && canSwap(b) && b.kind !== kind && !used.has(plain(b.name)))
     .sort((a, b) => a.name.localeCompare(b.name))
     .flatMap(b => {
-      const words = plain(b.name).split(' ').sort().join(' ');
+      const words = sameWords(b);
       const rank = perKind.get(b.kind!) ?? 0;
       if (seen.has(words) || rank === MAX_PER_KIND) return [];
       seen.add(words);
@@ -164,11 +166,21 @@ function swapsFor(kind: string, used: Set<string>, bottles: Shelved[]): string[]
 }
 
 const inBar = async (env: Env) => {
-  const [list, out, picks] = await Promise.all([
+  const [list, done, picks] = await Promise.all([
     shelf(env), finished(env), env.DB.prepare('SELECT ingredient_id AS id, allowed FROM swap_bottles').all<{ id: number; allowed: number }>(),
   ]);
   const allowed = new Map(picks.results.map(p => [p.id, Boolean(p.allowed)]));
-  return list.map(b => ({ ...b, in_stock: b.in_stock && !out.has(b.id), allowed: allowed.get(b.id) }));
+  // A bottle entered twice is switched off, or finished, under both names, until the owner or a count says otherwise for the other one.
+  const bottles = list.filter(b => b.kind && !b.category);
+  const wordsOf = (is: (b: Shelved) => boolean) => new Set(bottles.filter(is).map(sameWords));
+  const off = wordsOf(b => allowed.get(b.id) === false);
+  const out = wordsOf(b => done.get(b.id) === true);
+  const left = wordsOf(b => done.get(b.id) === false);
+  return list.map(b => {
+    const twin = b.kind && !b.category ? sameWords(b) : null;
+    const gone = done.get(b.id) ?? (twin !== null && out.has(twin) && !left.has(twin));
+    return { ...b, in_stock: b.in_stock && !gone, allowed: allowed.get(b.id) ?? (twin !== null && off.has(twin) ? false : undefined) };
+  });
 };
 
 export const switchedOff = async (env: Env) =>
