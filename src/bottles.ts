@@ -252,10 +252,15 @@ export async function updateBottle(env: Env, id: string, version: number, input:
     args.push(typeof v === 'boolean' ? Number(v) : v);
   }
   if (input.ingredient_id !== undefined) { sets.push('ingredient_name = ?'); args.push(ingredient); }
-  // Correcting the size keeps the bottle as full as it looked. (SET reads the old size_ml.)
-  if (input.size_ml !== undefined) { sets.push('level_ml = CAST(ROUND(level_ml * 1.0 * ? / size_ml) AS INTEGER)'); args.push(input.size_ml); }
+  const at = new Date().toISOString();
+  // Correcting the size keeps the bottle as full as it looked. Pours from before it were measured against the wrong bottle, so
+  // an undo must leave this one alone, as after a recount. The form sends the size with every save. (SET reads the old size_ml.)
+  if (input.size_ml !== undefined) {
+    sets.push('level_ml = CAST(ROUND(level_ml * 1.0 * ? / size_ml) AS INTEGER)', 'counted_at = CASE WHEN level_ml IS NOT NULL AND size_ml <> ? THEN ? ELSE counted_at END');
+    args.push(input.size_ml, input.size_ml, at);
+  }
   const r = await env.DB.prepare(`UPDATE bottles SET ${[...sets, 'version = version + 1', 'updated_at = ?'].join(', ')} WHERE id = ? AND version = ?`)
-    .bind(...args, new Date().toISOString(), id, version).run();
+    .bind(...args, at, id, version).run();
   return (r.meta?.changes ?? 0) === 1;
 }
 

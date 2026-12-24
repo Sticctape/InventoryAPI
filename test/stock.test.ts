@@ -269,6 +269,27 @@ describe('a recount wins', () => {
     expect(itemNow(id!).poured).toBe(SLUG);
   });
 
+  it('correcting the size counts as a recount, saving the form without touching it does not', async () => {
+    const rye = bottle(RYE, 1000, { size: 1000 });
+    const [id] = await order(menuItem);
+    await to(id!, 'ready');
+    const shown = async () => (await api('GET', '/bottles', undefined, owner)).body.bottles.find((b: any) => b.id === rye);
+    const save = async (extra: object) => {
+      const { version, size_ml, spares } = await shown(); // the form always sends the size
+      expect((await api('PATCH', `/bottles/${rye}`, { version, size_ml, spares, ...extra }, owner)).status).toBe(200);
+    };
+    await save({ notes: 'top shelf' });
+    expect(await shown()).toMatchObject({ level_ml: 977, pours: 1 });
+    await to(id!, 'making');
+    expect(row(rye)).toEqual({ level_ml: 1000, spares: 0 });
+    await to(id!, 'ready');
+    await save({ size_ml: 750 });
+    expect(await shown()).toMatchObject({ level_ml: 733, pours: 0 });
+    tick();
+    await to(id!, 'making');
+    expect(row(rye)).toEqual({ level_ml: 733, spares: 0 }); // not a spare that never existed
+  });
+
   it('"looks right" keeps the estimate and starts the count over; uncounted bottles have nothing to confirm', async () => {
     const [rye, fresh] = [bottle(RYE, 750), bottle(CAMPARI, null)];
     const [id] = await order(menuItem);
