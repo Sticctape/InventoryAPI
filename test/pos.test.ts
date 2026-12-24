@@ -347,6 +347,36 @@ describe('rounds', () => {
     expect([a.status, b.status].sort()).toEqual([200, 201]);
     expect(a.body.round.id).toBe(b.body.round.id);
     expect((raw().prepare('SELECT COUNT(*) AS n FROM items').get() as any).n).toBe(1);
+    await settle();
+    expect(ntfyCalls).toHaveLength(1);
+  });
+
+  it('still announces a round whose phone drops off while it is being saved', async () => {
+    await openBar();
+    const { key, tab } = await newTab(guest);
+    await settle();
+    // Cloudflare stops the handler when the client is gone and only finishes what waitUntil already has. So: hold the
+    // insert, take what was handed over by then, and see that this alone sends the alert and the queue event.
+    const db = env.DB as any;
+    const batch = db.batch;
+    let write = () => {};
+    const saving = new Promise<void>(started => {
+      db.batch = async (stmts: unknown[]) => { db.batch = batch; started(); await new Promise<void>(r => { write = r; }); return batch(stmts); };
+    });
+    const sending = order(guest, key, [menuItem()], 'dropped-key-1');
+    await saving;
+    await new Promise(r => setTimeout(r, 5));
+    const kept = pending.splice(0);
+    write();
+    await Promise.all(kept);
+    expect(ntfyCalls.map(n => n.body)).toEqual([`Mike #${tab.code}: Final Ward`]);
+    expect(hubEvents().filter(e => e.type === 'round.created')).toHaveLength(1);
+
+    expect((await sending).status).toBe(201);
+    expect((await order(guest, key, [menuItem()], 'dropped-key-1')).status).toBe(200); // the phone's retry
+    await settle();
+    expect(ntfyCalls).toHaveLength(1);
+    expect(hubEvents().filter(e => e.type === 'round.created')).toHaveLength(1);
   });
 
   it('a plain round gets a normal-priority ntfy', async () => {
