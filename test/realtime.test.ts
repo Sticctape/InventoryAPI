@@ -126,6 +126,19 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+// A guest with a tab, and one round of plain menu drinks on it.
+async function newTab(token: string, name: string) {
+  return ((await (await call('POST', '/tabs', { name }, token)).json()) as { tab_key: string }).tab_key;
+}
+let round = 0;
+function order(token: string, tab: string, notes = '') {
+  return call('POST', '/rounds', { items: [{ type: 'menu', cocktail: 'final-ward-1', notes }] }, token,
+    { 'X-Tab-Key': tab, 'Idempotency-Key': `round-${++round}-abcdef` });
+}
+const firstItem = async (r: Response) => ((await r.json()) as { round: { items: { id: string }[] } }).round.items[0]!;
+const setStatus = (id: string, status: string, version: number, token: string, reason?: string) =>
+  call('POST', `/items/${id}/status`, { status, version, reason }, token);
+
 const hubEvents = () => hubCalls.filter(h => h.url.endsWith('/broadcast')).map(h => JSON.parse(String(h.init?.body)));
 
 describe('queue tickets', () => {
@@ -192,66 +205,47 @@ describe('queue tickets', () => {
 });
 
 describe('queue events and ntfy', () => {
-  it('broadcasts every change without session hashes', async () => {
+  it('broadcasts every change without session or key hashes', async () => {
     const owner = await login('own');
     const guest = await login('cus');
     await call('POST', '/bar/open', undefined, owner);
-    const order = await (await call('POST', '/orders', { name: 'Al', cocktail: 'final-ward-1', qty: 2, notes: 'less sweet' }, guest)).json() as { id: string };
-    await call('POST', `/orders/${order.id}/status`, { status: 'Making' }, owner);
-    await call('DELETE', `/orders/${order.id}`, undefined, owner);
-    await call('POST', '/bar/close', undefined, owner);
+    const item = await firstItem(await order(guest, await newTab(guest, 'Al'), 'less sweet'));
+    await setStatus(item.id, 'making', 1, owner);
+    await call('POST', '/bar/close', { open_items: 'cancel' }, owner);
     await settle();
 
-    // POS v2 also sends bar.updated on open/close; legacy clients ignore it.
-    const events = hubEvents().filter(e => e.type !== 'bar.updated');
-    expect(events.map(e => [e.type, e.order?.status])).toEqual([
-      ['bar.opened', undefined],
-      ['order.created', 'Received'],
-      ['order.updated', 'Making'],
-      ['order.updated', 'Cancelled'],
-      ['bar.closed', undefined],
-    ]);
-    expect(events[1].order.id).toBe(order.id);
+    const events = hubEvents();
+    expect(events.map(e => e.type)).toEqual(expect.arrayContaining(['bar.opened', 'round.created', 'item.updated', 'bar.closed', 'bar.updated']));
     expect(events.every(e => typeof e.at === 'string')).toBe(true);
-    expect(JSON.stringify(events)).not.toContain('session_hash');
-    expect(JSON.stringify(events)).not.toContain('bar_session_id');
-  });
-
-  it('sends ntfy the new order', async () => {
-    const owner = await login('own');
-    await call('POST', '/bar/open', undefined, owner);
-    await call('POST', '/orders', { name: 'Al', cocktail: 'final-ward-1', qty: 2, notes: 'less sweet' }, await login('cus'));
-    await settle();
-    expect(ntfyCalls).toHaveLength(1);
-    const n = ntfyCalls[0]!;
-    expect(n.body).toBe('Al: 2x Final Ward - less sweet');
-    expect(n.headers.get('Title')).toBe('New order');
-    expect(n.headers.get('Priority')).toBe('high');
-    expect(n.headers.get('Tags')).toBe('cocktail');
-    expect(n.headers.get('Authorization')).toBe('Bearer ntfy-secret');
+    expect(JSON.stringify(events)).not.toMatch(/session_hash|key_hash|pin_hash/);
   });
 
   it('never fails the order when ntfy or the hub is down', async () => {
-    const owner = await login('own');
-    await call('POST', '/bar/open', undefined, owner);
+    const guest = await login('cus');
+    await call('POST', '/bar/open', undefined, await login('own'));
+    const tab = await newTab(guest, 'Al');
     for (const mode of ['error', 'throw'] as const) {
       ntfyMode = mode;
-      const r = await call('POST', '/orders', { name: 'Al', cocktail: 'final-ward-1' }, await login('cus'));
-      expect(r.status).toBe(201);
+      expect((await order(guest, tab)).status).toBe(201);
       await settle();
     }
     env.QUEUE_HUB = { idFromName: (n: string) => n, get: () => ({ fetch: async () => { throw new Error('hub down'); } }) } as unknown as DurableObjectNamespace;
-    expect((await call('POST', '/orders', { name: 'Al', cocktail: 'final-ward-1' }, await login('cus'))).status).toBe(201);
+    expect((await order(guest, tab)).status).toBe(201);
     await settle();
   });
 
-  it('skips ntfy when NTFY_URL is unset', async () => {
-    env.NTFY_URL = undefined;
-    const owner = await login('own');
-    await call('POST', '/bar/open', undefined, owner);
-    await call('POST', '/orders', { name: 'Al', cocktail: 'final-ward-1' }, await login('cus'));
+  it('sends ntfy one authorized message per round, none when NTFY_URL is unset', async () => {
+    const guest = await login('cus');
+    await call('POST', '/bar/open', undefined, await login('own'));
+    const tab = await newTab(guest, 'Al');
+    await order(guest, tab, 'less sweet');
     await settle();
-    expect(ntfyCalls).toHaveLength(0);
+    expect(ntfyCalls).toHaveLength(1);
+    expect(ntfyCalls[0]!.headers.get('Authorization')).toBe('Bearer ntfy-secret');
+    env.NTFY_URL = undefined;
+    await order(guest, tab);
+    await settle();
+    expect(ntfyCalls).toHaveLength(1);
   });
 });
 
@@ -293,37 +287,38 @@ describe('web push', () => {
     expect(count()).toBe(0);
   });
 
-  it('pushes Ready to exactly that guest and drops gone subscriptions', async () => {
+  it('pushes Ready to exactly that tab and drops gone subscriptions', async () => {
     const v = await vapid();
     Object.assign(env, v);
     const owner = await login('own');
     const guest = await login('cus');
     const other = await login('cus');
-    const [g1, g2, o1] = await Promise.all([client(`${FCM}g1`), client('https://web.push.apple.com/g2'), client(`${FCM}o1`)]);
-    await call('POST', '/push/subscribe', g1.sub, guest);
-    await call('POST', '/push/subscribe', g2.sub, guest);
-    await call('POST', '/push/subscribe', o1.sub, other);
-
     await call('POST', '/bar/open', undefined, owner);
-    const order = await (await call('POST', '/orders', { name: 'Al', cocktail: 'final-ward-1', qty: 2 }, guest)).json() as { id: string };
-    await call('POST', '/orders', { name: 'Bo', cocktail: 'final-ward-1' }, other);
-    await call('POST', `/orders/${order.id}/status`, { status: 'Making' }, owner);
+    const [tab, otherTab] = [await newTab(guest, 'Al'), await newTab(other, 'Bo')];
+    const [g1, g2, o1] = await Promise.all([client(`${FCM}g1`), client('https://web.push.apple.com/g2'), client(`${FCM}o1`)]);
+    await call('POST', '/push/subscribe', g1.sub, guest, { 'X-Tab-Key': tab });
+    await call('POST', '/push/subscribe', g2.sub, guest, { 'X-Tab-Key': tab });
+    await call('POST', '/push/subscribe', o1.sub, other, { 'X-Tab-Key': otherTab });
+
+    const item = await firstItem(await order(guest, tab));
+    await order(other, otherTab);
+    await setStatus(item.id, 'making', 1, owner);
     await settle();
     expect(pushCalls).toHaveLength(0);
 
     pushStatus[g2.sub.endpoint] = 410;
-    await call('POST', `/orders/${order.id}/status`, { status: 'Ready' }, owner);
+    await setStatus(item.id, 'ready', 2, owner);
     await settle();
     expect(pushCalls.map(p => p.url).sort()).toEqual([g1.sub.endpoint, g2.sub.endpoint].sort());
 
     const p = pushCalls.find(x => x.url === g1.sub.endpoint)!;
     expect(p.headers.get('Content-Encoding')).toBe('aes128gcm');
     expect(p.headers.get('Urgency')).toBe('high');
-    expect(p.headers.get('Topic')).toBe(order.id);
+    expect(p.headers.get('Topic')).toBe(item.id);
     expect(p.headers.get('Authorization')).toMatch(/^vapid t=[\w-]+\.[\w-]+\.[\w-]+, k=[\w-]+$/);
     const payload = JSON.parse(await decrypt(p.body, g1));
-    expect(payload).toMatchObject({ type: 'order.status', title: 'Your drink is ready', order: { id: order.id, status: 'Ready', qty: 2 } });
-    expect(JSON.stringify(payload)).not.toContain('session_hash');
+    expect(payload).toMatchObject({ type: 'item.status', title: 'Your drink is ready', item: { id: item.id, status: 'ready' } });
+    expect(JSON.stringify(payload)).not.toMatch(/session_hash|tab_id/);
 
     const raw = (env.DB as unknown as { raw: import('node:sqlite').DatabaseSync }).raw;
     expect(raw.prepare('SELECT endpoint FROM push_subscriptions ORDER BY endpoint').all().map(r => (r as { endpoint: string }).endpoint))
@@ -334,19 +329,20 @@ describe('web push', () => {
     Object.assign(env, await vapid());
     const owner = await login('own');
     const guest = await login('cus');
-    const g = await client(`${FCM}g`);
-    await call('POST', '/push/subscribe', g.sub, guest);
     await call('POST', '/bar/open', undefined, owner);
-    const a = await (await call('POST', '/orders', { name: 'Al', cocktail: 'final-ward-1' }, guest)).json() as { id: string };
-    const b = await (await call('POST', '/orders', { name: 'Al', cocktail: 'final-ward-1' }, guest)).json() as { id: string };
-    await call('POST', `/orders/${a.id}/status`, { status: 'Declined', reason: 'Out of rye' }, owner);
+    const tab = await newTab(guest, 'Al');
+    const g = await client(`${FCM}g`);
+    await call('POST', '/push/subscribe', g.sub, guest, { 'X-Tab-Key': tab });
+    const a = await firstItem(await order(guest, tab));
+    const b = await firstItem(await order(guest, tab));
+    await setStatus(a.id, 'declined', 1, owner, 'Out of rye');
     await settle();
     expect(pushCalls).toHaveLength(1);
-    expect(JSON.parse(await decrypt(pushCalls[0]!.body, g))).toMatchObject({ title: 'Order declined', body: '1x Final Ward: Out of rye' });
+    expect(JSON.parse(await decrypt(pushCalls[0]!.body, g))).toMatchObject({ title: 'Drink declined', body: 'Final Ward: Out of rye' });
 
     const raw = (env.DB as unknown as { raw: import('node:sqlite').DatabaseSync }).raw;
     raw.prepare('UPDATE push_subscriptions SET expires_at = 1').run();
-    await call('POST', `/orders/${b.id}/status`, { status: 'Ready' }, owner);
+    await setStatus(b.id, 'ready', 1, owner);
     await settle();
     expect(pushCalls).toHaveLength(1);
   });

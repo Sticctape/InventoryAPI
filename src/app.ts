@@ -8,11 +8,8 @@ import { BarAssistantError, COCKTAIL_INCLUDES, baGet } from './ba';
 import type { AppEnv, Env, Role } from './env';
 import { defer, ip, limited, requireQueueRole, role } from './http';
 import { cocktail, markEightySix, menu } from './menu';
-import {
-  MAX_OPEN_PER_GUEST, STAFF_STATUSES, countOpenForGuest, createOrder, getOrder,
-  openBar, openBarSession, ordersForGuest, publicOrder, queue, setStatus,
-} from './orders';
-import { barState, closeNight, countOpenItemsTonight, currentNight, eightySix, touchNight } from './pos';
+import { openBar, openBarSession } from './nights';
+import { barState, closeNight, countOpenItemsTonight, touchNight } from './pos';
 import { barEvent, pushBarClosed } from './pos-notify';
 import { TAB_PUSH_TTL_S, MAX_PUSH_PER_TAB, fail, queueV2, registerPosRoutes, tabFromHeader } from './pos-routes';
 import { registerCreatorRoutes } from './creator';
@@ -25,11 +22,8 @@ import { registerShoppingRoutes } from './shopping';
 import { nowPlaying, registerSpotifyRoutes } from './spotify';
 import { registerUnlockRoutes } from './unlocks';
 import { withSecurityHeaders } from './security';
-import { cleanOptional, cleanText } from './text';
 import { canSeeSpecs, fromBa, viewFor } from './views';
-import {
-  PUSH_STATUSES, broadcast, hubStub, ntfyNewOrder, pushOrderStatus, queueEvent, vapidKeys,
-} from './notify';
+import { broadcast, hubStub, queueEvent, vapidKeys } from './notify';
 import { isAllowedPushEndpoint, validKey } from './webpush';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -198,9 +192,7 @@ app.post('/bar/open', async c => {
 });
 
 // Body { open_items?: 'cancel' | 'complete' }. With open items and no choice: 409 open_items so the UI
-// can ask. The deployed legacy site sends no body at all: then the bar just closes and any open POS v2
-// items are cancelled ("Bar closed"), as before. Leftover legacy /orders are cancelled in every mode
-// (closeNight, same transaction as the close).
+// can ask. With no body at all the bar just closes and open items are cancelled ("Bar closed").
 app.post('/bar/close', async c => {
   const r = staffOnly(c);
   if (r instanceof Response) return r;
@@ -233,128 +225,16 @@ app.post('/bar/close', async c => {
 });
 
 // ---------------------------------------------------------------------------
-// Orders
+// Queue
 // ---------------------------------------------------------------------------
 
-// Free text goes through the same sanitizer as POS v2 (src/text.ts).
-const LEGACY_NAME_MAX = 40;
-const LEGACY_NOTES_MAX = 120;
-const LEGACY_REASON_MAX = 120;
-
-app.post('/orders', async c => {
-  const session = c.get('session');
-  if (!session) return c.json({ error: 'Sign in to order' }, 401);
-  if (await limited(c.env.ORDER_LIMITER, `order:${session.jti}`)
-    || await limited(c.env.ORDER_IP_LIMITER, `order-ip:${ip(c)}`)) {
-    return c.json({ error: 'Slow down - too many orders, try again in a minute' }, 429);
-  }
-
-  const bar = await currentNight(c.env);
-  if (!bar) return c.json({ error: 'The bar is closed right now' }, 409);
-  if (bar.paused) return c.json({ error: bar.pause_message || 'Ordering is paused for a moment', code: 'paused', message: bar.pause_message }, 409);
-
-  const body = await c.req.json().catch(() => null) as Record<string, unknown> | null;
-  const name = cleanText(body?.name, LEGACY_NAME_MAX);
-  const slug = typeof body?.cocktail === 'string' ? body.cocktail.trim() : '';
-  const qty = Number(body?.qty ?? 1);
-  const notes = cleanText(body?.notes, LEGACY_NOTES_MAX);
-  if (!name || !slug || !Number.isInteger(qty) || qty < 1 || qty > 4) {
-    return c.json({ error: 'Missing or invalid fields' }, 400);
-  }
-
-  // Only drinks on tonight's menu (Bar Assistant hides out-of-stock inventory-aware items).
-  const m = await menu(c.env, 'owner');
-  const item = m.categories.flatMap((cat: any) => cat.items).find((i: any) => i.type === 'cocktail' && i.slug === slug);
-  if (!item) return c.json({ error: "That drink isn't on tonight's menu" }, 400);
-  if ((await eightySix(c.env, bar.id)).includes(slug)) return c.json({ error: `${item.name} just ran out`, code: 'unavailable' }, 409);
-
-  const hash = await sha256Hex(session.jti);
-  if (session.role !== 'owner' && session.role !== 'staff'
-    && (await countOpenForGuest(c.env, hash)) >= MAX_OPEN_PER_GUEST) {
-    return c.json({ error: `You already have ${MAX_OPEN_PER_GUEST} drinks on the way` }, 429);
-  }
-
-  const order = await createOrder(c.env, {
-    bar_session_id: bar.id, session_hash: hash, guest_name: name,
-    cocktail_slug: slug, cocktail_name: item.name, qty, notes,
-  }, session.role);
-  defer(c, broadcast(c.env, queueEvent('order.created', order)));
-  defer(c, ntfyNewOrder(c.env, order!));
-  c.header('Cache-Control', 'no-store');
-  return c.json(publicOrder(order!), 201);
-});
-
-app.get('/orders/mine', async c => {
-  const session = c.get('session');
-  if (!session) return c.json({ error: 'Unauthorized' }, 401);
-  c.header('Cache-Control', 'no-store');
-  return c.json({ orders: (await ordersForGuest(c.env, await sha256Hex(session.jti))).map(publicOrder) });
-});
-
-app.get('/orders/:id', async c => {
-  const id = c.req.param('id');
-  if (!/^[A-F0-9]{10}$/.test(id)) return c.json({ error: 'Order not found' }, 404);
-  const order = await getOrder(c.env, id);
-  if (!order) return c.json({ error: 'Order not found' }, 404);
-  c.header('Cache-Control', 'no-store');
-  return c.json(publicOrder(order));
-});
-
-// Guests cancel their own order while it's still "Received"; staff/owner can cancel any open order.
-app.delete('/orders/:id', async c => {
-  const session = c.get('session');
-  if (!session) return c.json({ error: 'Unauthorized' }, 401);
-  const order = await getOrder(c.env, c.req.param('id'));
-  if (!order) return c.json({ error: 'Order not found' }, 404);
-  const isStaff = QUEUE_ROLES.includes(session.role);
-  if (!isStaff) {
-    if (order.session_hash !== await sha256Hex(session.jti)) return c.json({ error: 'Not your order' }, 403);
-    if (order.status !== 'Received') return c.json({ error: 'Order already in progress' }, 409);
-  } else if (!['Received', 'Making', 'Ready'].includes(order.status)) {
-    return c.json({ error: 'Order already finished' }, 409);
-  }
-  const updated = (await setStatus(c.env, order, 'Cancelled', session.role))!;
-  defer(c, broadcast(c.env, queueEvent('order.updated', updated)));
-  return c.json(publicOrder(updated));
-});
-
-app.post('/orders/:id/status', async c => {
-  const r = staffOnly(c);
-  if (r instanceof Response) return r;
-  const order = await getOrder(c.env, c.req.param('id'));
-  if (!order) return c.json({ error: 'Order not found' }, 404);
-  const body = await c.req.json().catch(() => null) as { status?: unknown; reason?: unknown } | null;
-  const status = typeof body?.status === 'string' ? body.status : '';
-  if (!(STAFF_STATUSES as readonly string[]).includes(status)) return c.json({ error: 'Invalid status' }, 400);
-  const reason = cleanOptional(body?.reason, LEGACY_REASON_MAX);
-  const updated = (await setStatus(c.env, order, status, r, reason))!;
-  defer(c, broadcast(c.env, queueEvent('order.updated', updated)));
-  if (PUSH_STATUSES.includes(updated.status)) defer(c, pushOrderStatus(c.env, updated));
-  return c.json(publicOrder(updated));
-});
-
-// POS v2 shape { bar, open, done } with ?v=2 or X-POS: 2; otherwise the legacy orders shape the
-// deployed site still reads.
+// { bar, open, done }. A signed-in guest gets 403, so the site does not treat it as a dead login.
 app.get('/queue', async c => {
-  const v2 = c.req.query('v') === '2' || c.req.header('X-POS') === '2';
   if (!requireQueueRole(c)) {
-    // v2 follows the POS error convention: a signed-in guest gets 403, so the site does not treat it as a dead login.
-    if (v2) return c.get('session') ? fail(c, 403, 'forbidden', 'Bar staff only') : fail(c, 401, 'login_required', 'Sign in first');
-    return c.get('session') ? c.json({ error: 'Bar staff only' }, 403) : c.json({ error: 'Unauthorized' }, 401);
+    return c.get('session') ? fail(c, 403, 'forbidden', 'Bar staff only') : fail(c, 401, 'login_required', 'Sign in first');
   }
-  if (v2) {
-    c.header('Cache-Control', 'no-store');
-    return c.json(await queueV2(c.env));
-  }
-  const bar = await openBarSession(c.env);
   c.header('Cache-Control', 'no-store');
-  if (!bar) return c.json({ open: false, orders: { open: [], done: [] } });
-  const q = await queue(c.env, bar.id);
-  return c.json({
-    open: true,
-    opened_at: bar.opened_at,
-    orders: { open: q.open.map(publicOrder), done: q.done.map(publicOrder) },
-  });
+  return c.json(await queueV2(c.env));
 });
 
 // ---------------------------------------------------------------------------

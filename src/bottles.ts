@@ -5,7 +5,7 @@ import { type BaIngredient, type BaIngredients, baIngredients } from './ba-shelf
 import { suggestIngredient } from './bottle-match';
 import { bottlePhotoPath } from './bottle-photos';
 import type { Env } from './env';
-import { newId } from './orders';
+import { newId } from './nights';
 import { poursSinceCount } from './stock';
 import { cleanOptional, cleanText } from './text';
 

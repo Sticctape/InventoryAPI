@@ -2,7 +2,7 @@
 // cocktail photos under bottles/, which the cocktail cleanup job never lists. A new photo is a new version, so
 // a URL never changes what it shows.
 import type { Env } from './env';
-import { newId } from './orders';
+import { newId } from './nights';
 import { photoHeaders, readCapped, sniffImageType } from './photos';
 
 export const BOTTLE_PHOTO_PREFIX = '/api/v2/bottle-photos/';

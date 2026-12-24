@@ -9,7 +9,7 @@ import {
 } from './bottles';
 import type { AppEnv, Env } from './env';
 import { jsonBody } from './http';
-import { newId } from './orders';
+import { newId } from './nights';
 import { fail, needOwner, ok } from './pos-routes';
 import { cleanOptional, cleanText } from './text';
 import { plain } from './unlock-engine';
