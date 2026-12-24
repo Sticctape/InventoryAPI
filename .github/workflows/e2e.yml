@@ -34,7 +34,19 @@ jobs:
           ref=main
           if [ -n "$BRANCH" ]; then
             pr=$(gh api -X GET repos/Sticctape/sticctape.github.io/pulls -f state=open -f head="Sticctape:$BRANCH" --jq '.[0].number // empty')
-            if [ -n "$pr" ]; then ref="refs/pull/$pr/merge"; fi
+            if [ -n "$pr" ]; then
+              # Asking also makes GitHub bring that pull request's merge result up to date, which can take a moment.
+              for _ in 1 2 3 4 5; do
+                mergeable=$(gh api "repos/Sticctape/sticctape.github.io/pulls/$pr" --jq '.mergeable | tostring')
+                if [ "$mergeable" != null ]; then break; fi
+                sleep 3
+              done
+              if [ "$mergeable" = false ]; then
+                echo "::error::sticctape.github.io pull request $pr has conflicts with main, so the two can't be tested together. Fix those first."
+                exit 1
+              fi
+              ref="refs/pull/$pr/merge"
+            fi
           fi
           echo "ref=$ref" >> "$GITHUB_OUTPUT"
           echo "Tested with sticctape.github.io \`$ref\`" >> "$GITHUB_STEP_SUMMARY"
