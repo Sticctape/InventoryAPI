@@ -149,6 +149,8 @@ describe('our own recipes', () => {
   it('finds a pair that is worth more than its two halves', async () => {
     const { pairs } = (await get('/unlocks')).body;
     const p = pairs.find((x: any) => x.bottles.some((b: any) => b.label === 'Maraschino'));
+    // The one that already adds a drink by itself is named first.
+    expect(p.bottles.at(-1).label).toBe('Maraschino');
     expect(p).toMatchObject({ unlocks: 2, only_together: 1 });
     expect(p.drinks.map((d: any) => d.name)).toEqual(['Aviation', 'Blue Moon']);
     expect(p.bottles.find((b: any) => b.label === 'Maraschino').similar).toBe('Maraschino Liqueur');

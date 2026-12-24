@@ -4,7 +4,9 @@ const EDGE_TTL = 120;              // seconds a BA response is reused at the edg
 const SNAPSHOT_TTL = 7 * 24 * 3600; // last-good copy kept in KV for outages
 const SNAPSHOT_EVERY = 30 * 60;    // write the KV copy at most this often per path
 export const BA_TIMING = { timeoutMs: 6000 }; // a homelab that hangs must not hold up a guest who can have the saved copy
-const HANGING_TTL = 30;            // after a timeout, saved copies are used right away for this long
+const HANGING_MS = 30_000;         // after a time-out, saved copies are used right away for this long
+let hangingUntil = 0;              // per Worker instance: a cache entry would cost every read one more call
+export const forgetHanging = () => { hangingUntil = 0; }; // for tests
 
 export class BarAssistantError extends Error {
   constructor(public status: number, message: string) { super(message); }
@@ -41,8 +43,7 @@ export async function baGet<T = unknown>(env: Env, path: string, opts: { snapsho
   const hit = await cache?.match(cacheKey);
   if (hit) return hit.json() as Promise<T>;
 
-  const hanging = new Request('https://ba-cache.internal/__hanging');
-  if (opts.snapshot && await cache?.match(hanging)) {
+  if (opts.snapshot && Date.now() < hangingUntil) {
     const snap = await env.CACHE.get(`ba:${path}`);
     if (snap) return JSON.parse(snap) as T;
   }
@@ -54,9 +55,7 @@ export async function baGet<T = unknown>(env: Env, path: string, opts: { snapsho
     if (resp.ok) body = await resp.text();
   } catch (err) {
     resp = null;
-    if ((err as Error)?.name === 'TimeoutError') {
-      await cache?.put(hanging, new Response('1', { headers: { 'Cache-Control': `max-age=${HANGING_TTL}` } }));
-    }
+    if ((err as Error)?.name === 'TimeoutError') hangingUntil = Date.now() + HANGING_MS;
   }
 
   if (resp && resp.ok) {

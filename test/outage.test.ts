@@ -1,7 +1,7 @@
 // The homelab is allowed to fail: guests keep the menu, the open sign and ordering.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { app } from '../src/app';
-import { BA_TIMING } from '../src/ba';
+import { BA_TIMING, forgetHanging } from '../src/ba';
 import type { Env } from '../src/env';
 import { makeEnv, mockBa } from './helpers';
 
@@ -25,6 +25,7 @@ beforeEach(() => {
   env = makeEnv();
   ba = mockBa();
   hang = false;
+  forgetHanging();
   vi.stubGlobal('fetch', (input: any, init?: RequestInit) => {
     if (!hang) return ba.fn(input, init);
     ba.calls.push(String(input));
@@ -70,12 +71,6 @@ describe('Bar Assistant hangs', () => {
   });
 
   it('uses saved copies straight away for a while after a time-out', async () => {
-    const store = new Map<string, string>();
-    vi.stubGlobal('caches', { default: {
-      match: async (k: Request) => (store.has(k.url) ? new Response(store.get(k.url)) : undefined),
-      // Only the marker is kept: this test wants the 2 minute edge copies to be gone already.
-      put: async (k: Request, v: Response) => { if (k.url.endsWith('/__hanging')) store.set(k.url, await v.text()); },
-    } });
     await call('GET', '/menu');
     hang = true;
     BA_TIMING.timeoutMs = 20;
