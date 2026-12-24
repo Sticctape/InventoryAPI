@@ -176,6 +176,8 @@ export interface RoundRequest {
   /** For a tab that is only opened once its round is good to go, and dropped again when the round still fails. */
   openTab?: () => Promise<unknown>;
   dropTab?: () => Promise<void>;
+  /** A limit of the caller's own, asked last: what to tell the guest (429 too_many_open), or null to go ahead. */
+  full?: (adding: number) => Promise<string | null>;
 }
 
 /** Checks and places a round. The order of the checks is in the README. */
@@ -238,6 +240,9 @@ export async function submitRound(c: C, o: RoundRequest): Promise<Response> {
   const customs = items.filter(i => i.type === 'custom').length;
   if (counts.customs + customs > MAX_OPEN_CUSTOM_PER_TAB) return refuse(409, 'custom_limit', roundErrors.custom_limit[1]);
   if (!exempt && counts.items + items.length > MAX_OPEN_ITEMS_PER_TAB) return refuse(429, 'too_many_open', roundErrors.too_many_open[1]);
+
+  const full = await o.full?.(items.length);
+  if (full) return refuse(429, 'too_many_open', full);
 
   await o.openTab?.();
   let res: Awaited<ReturnType<typeof createRound>>;

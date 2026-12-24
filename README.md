@@ -163,7 +163,7 @@ treats the tablet as a signed-out visitor. Only its SHA-256 is stored.
 
 | Method | Path | Who | Notes |
 | --- | --- | --- | --- |
-| POST | `/kiosks` | staff | 201 `{ kiosk: { id, created_at, expires_at }, kiosk_key }`; the only time the key is shown |
+| POST | `/kiosks` | staff | 201 `{ kiosk: { id, created_at, expires_at }, kiosk_key }`; the only time the key is shown. 409 `too_many_kiosks` when 5 are on |
 | GET | `/kiosks` | staff | `{ kiosks }`: the ones that are on |
 | DELETE | `/kiosks/:id` | staff | switches one off; works at once |
 | GET | `/kiosk` | kiosk | `{ kiosk, bar }`: what the page polls |
@@ -174,6 +174,13 @@ treats the tablet as a signed-out visitor. Only its SHA-256 is stored.
 - Every round opens a new tab under the name the guest typed. Its id is made from the kiosk and the `Idempotency-Key`, so a
   retry finds the same round. A refused round leaves no tab behind.
 - `ORDER_LIMITER` counts per kiosk: 6 rounds a minute on one tablet.
+- The 8-drinks-on-the-way limit of a phone's tab cannot work here, since every round is a new tab. In its place, a round is
+  refused (429 `too_many_open`) while more than 30 kiosk drinks would be waiting untouched (`KIOSK_MAX_WAITING`, status
+  `received`, all kiosks together). Drinks the bar has started on do not count.
+- A kiosk has no guest behind it: banning a tab does not stop that person at the kiosk, and "drinks tonight" starts again
+  with every order. Pause the bar or switch the kiosk off instead.
+- A kiosk key does not follow the staff password. After changing `STAFF_PASSWORD` or `STAFF_TOKEN_VERSION`, switch the
+  kiosks off too (queue, Bar, Kiosk tablets), or they keep working until their 18 hours are up.
 - Tabs carry `kiosk: true`, on the queue too, and ntfy says `Mike #K7QD (kiosk): ...`. No phone gets a "ready" alert for them, so
   the bar calls the name.
 

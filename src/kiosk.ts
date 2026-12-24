@@ -14,6 +14,11 @@ type C = Context<AppEnv>;
 
 export const KIOSK_TTL_MS = 18 * 3600_000; // one party, with time to set up before it
 
+export const MAX_KIOSKS = 5;
+// A phone's tab may have 8 drinks on the way. Every kiosk round is a new tab, so the kiosks share one limit instead:
+// drinks from all of them that nobody has started on yet.
+export const KIOSK_MAX_WAITING = 30;
+
 interface KioskRow { id: string; created_at: string; expires_at: number }
 
 const view = (k: KioskRow) => ({ id: k.id, created_at: k.created_at, expires_at: new Date(k.expires_at).toISOString() });
@@ -27,6 +32,14 @@ async function needKiosk(c: C): Promise<KioskRow | Response> {
   return row ?? fail(c, 401, 'kiosk_off', 'This kiosk is switched off');
 }
 
+async function tooManyWaiting(env: Env, adding: number) {
+  const r = await env.DB.prepare(
+    `SELECT COUNT(*) AS n FROM items i JOIN tabs t ON t.id = i.tab_id
+     WHERE t.kiosk = 1 AND i.status = 'received' AND i.night_id IN (SELECT id FROM bar_sessions WHERE closed_at IS NULL)`,
+  ).first<{ n: number }>();
+  return (r?.n ?? 0) + adding > KIOSK_MAX_WAITING ? 'The bar has a lot of orders waiting. Give it a few minutes and try again.' : null;
+}
+
 const switchOff = async (env: Env, id: string) => (await env.DB.prepare('DELETE FROM kiosks WHERE id = ?').bind(id).run()).meta.changes > 0;
 
 export function registerKioskRoutes(app: Hono<AppEnv>) {
@@ -37,6 +50,8 @@ export function registerKioskRoutes(app: Hono<AppEnv>) {
     if (r instanceof Response) return r;
     const key = b64url(crypto.getRandomValues(new Uint8Array(32)));
     const at = Date.now();
+    const on = await c.env.DB.prepare('SELECT COUNT(*) AS n FROM kiosks WHERE expires_at > ?').bind(at).first<{ n: number }>();
+    if ((on?.n ?? 0) >= MAX_KIOSKS) return fail(c, 409, 'too_many_kiosks', `${MAX_KIOSKS} kiosks are on already. Switch one off from the queue first.`);
     const kiosk: KioskRow = { id: newId(8), created_at: new Date(at).toISOString(), expires_at: at + KIOSK_TTL_MS };
     await c.env.DB.batch([
       c.env.DB.prepare('DELETE FROM kiosks WHERE expires_at <= ?').bind(at),
@@ -87,6 +102,7 @@ export function registerKioskRoutes(app: Hono<AppEnv>) {
       tabId, role: 'customer', limiterKey: `kiosk:${k.id}`, items,
       openTab: () => insertTab(c.env, { id: tabId, name, pin: null, kiosk: true }),
       dropTab: () => dropUnusedTab(c.env, tabId),
+      full: adding => tooManyWaiting(c.env, adding),
     });
   });
 

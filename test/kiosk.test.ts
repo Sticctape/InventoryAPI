@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { app } from '../src/app';
 import type { Env } from '../src/env';
-import { KIOSK_TTL_MS } from '../src/kiosk';
+import { KIOSK_MAX_WAITING, KIOSK_TTL_MS, MAX_KIOSKS } from '../src/kiosk';
 import { pruneOld } from '../src/pos';
 import { makeEnv, mockBa } from './helpers';
 
@@ -56,6 +56,16 @@ describe('setting one up', () => {
       for (const [m, p] of [['POST', '/kiosks'], ['GET', '/kiosks'], ['DELETE', '/kiosks/x']] as const) expect((await api(m, p, { token })).status).toBe(403);
     }
     expect((await api('POST', '/kiosks', { token: await login('own') })).status).toBe(201);
+  });
+
+  it('at most five are on at a time', async () => {
+    for (let n = 0; n < MAX_KIOSKS; n++) await setUp();
+    const sixth = await api('POST', '/kiosks', { token: staff });
+    expect(sixth.status).toBe(409);
+    expect(sixth.body.code).toBe('too_many_kiosks');
+    const { kiosks } = (await api('GET', '/kiosks', { token: staff })).body;
+    await api('DELETE', `/kiosks/${kiosks[0].id}`, { token: staff });
+    expect((await api('POST', '/kiosks', { token: staff })).status).toBe(201);
   });
 
   it('keeps only a hash of the key, and the list never shows it', async () => {
@@ -157,6 +167,27 @@ describe('ordering', () => {
     env.DB.batch = (async (stmts: any) => { raw().exec("UPDATE bar_sessions SET closed_at = 'now'"); return batch(stmts); }) as typeof env.DB.batch;
     expect((await order(key, 'Mike')).body.code).toBe('closed');
     expect(count('tabs')).toBe(0);
+  });
+
+  it('stops taking orders while too many kiosk drinks wait untouched, and a retry still gets its round', async () => {
+    const { key } = await setUp();
+    const six = Array(6).fill(DRINK);
+    for (let n = 0; n < KIOSK_MAX_WAITING / 6; n++) expect((await order(key, `Guest ${n}`, six, `waiting-${n}`)).status).toBe(201);
+    const refused = await order(key, 'One more');
+    expect(refused.status).toBe(429);
+    expect(refused.body.code).toBe('too_many_open');
+    expect(count('tabs')).toBe(KIOSK_MAX_WAITING / 6);
+    expect((await order(key, 'Guest 0', six, 'waiting-0')).status).toBe(200);
+    // A phone is not held up by it, and the kiosk is free again once the bar starts on something.
+    const guest = await login('cus');
+    const tab = (await api('POST', '/tabs', { token: guest, body: { name: 'Phone' } })).body;
+    const phone = await app.request('/api/v2/rounds', {
+      method: 'POST', body: JSON.stringify({ items: [DRINK] }),
+      headers: { Origin: 'https://streeter.cc', 'Content-Type': 'application/json', Authorization: `Bearer ${guest}`, 'X-Tab-Key': tab.tab_key, 'Idempotency-Key': 'phone-key-1' },
+    }, env, ctx());
+    expect(phone.status).toBe(201);
+    raw().exec("UPDATE items SET status = 'making' WHERE id = (SELECT MIN(id) FROM items)");
+    expect((await order(key, 'One more')).status).toBe(201);
   });
 
   it('is limited per kiosk', async () => {
