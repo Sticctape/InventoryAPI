@@ -2,8 +2,7 @@
 
 The single edge API for [streeter.cc](https://streeter.cc): a Cloudflare Worker (Hono + TypeScript) that
 reads cocktails from the self-hosted Bar Assistant v6 and runs the friend order queue.
-Served at `https://streeter.cc/api/v2/*`. Replaces the `streeter-pos` and `inventory` Workers once the
-new site (Phase 3) cuts over.
+Served at `https://streeter.cc/api/v2/*`. It replaced the old `streeter-pos` and `inventory` Workers.
 
 ```
 Bar Assistant (homelab, Cloudflare Tunnel; bar stays private)
@@ -41,12 +40,6 @@ Bump `<ROLE>_TOKEN_VERSION` to sign out everyone with that role.
 | GET | `/featured` | public | the drink of the week, or null; see "Drink of the week" |
 | GET | `/song-art/:code` | whoever has the code (signed-in people get it) | cover of the song playing now; see "Now playing" |
 | POST | `/bar/open`, `/bar/close` | staff, owner | ordering only works while open |
-| POST | `/orders` | customer+ | `{ name, cocktail: slug, qty?, notes? }`; tonight's menu only; 3 open per guest |
-| GET | `/orders/mine` | customer+ | this phone's orders |
-| GET | `/orders/:id` | public | status polling |
-| DELETE | `/orders/:id` | owner of order while Received; staff any open | marks Cancelled |
-| POST | `/orders/:id/status` | staff, owner | `{ status: Received\|Making\|Ready\|Picked Up\|Declined, reason? }` |
-| GET | `/queue` | staff, owner | open orders oldest first + last 20 finished |
 | POST | `/queue/ticket` | staff, owner | `{ ticket, expires_in: 30 }`: one-time ticket for `/queue/ws` |
 | GET | `/queue/ws?ticket=` | ticket holder | WebSocket upgrade; see "Realtime queue" |
 | GET | `/push/key` | public | `{ key }`: VAPID public key (503 if push is not configured) |
@@ -57,14 +50,13 @@ Bump `<ROLE>_TOKEN_VERSION` to sign out everyone with that role.
 `GET /bar` also returns the POS v2 bar-night state (`night_id`, `paused`, `pause_message`, `eighty_six`) and the live
 `party` (or null), and
 every cocktail in `GET /menu` carries `eighty_six: boolean`. `POST /push/subscribe` with an `X-Tab-Key` header
-binds the subscription to that tab (it then outlives the login, 30 days). The `/orders*` endpoints above are
-the legacy queue and stay until the new site is live. The staff-only endpoints above (`/bar/open`, `/bar/close`,
-`/orders/:id/status`, `/queue`, `/queue/ticket`) answer 401 when not signed in and 403 when signed in without a
+binds the subscription to that tab (it then outlives the login, 30 days). The staff-only endpoints above
+(`/bar/open`, `/bar/close`, `/queue`, `/queue/ticket`) answer 401 when not signed in and 403 when signed in without a
 staff role (so the site does not treat a guest's login as dead).
 
 Rate limits are sized for a house party where every guest shares one home IP: per IP `LOGIN_LIMITER` 60/min,
-`TAB_LIMITER` 30/min, `ORDER_IP_LIMITER` 60/min, `PIN_LIMITER` 20/min (also per tab for PIN changes); per tab (POS
-v2) or per login (legacy `/orders`) `ORDER_LIMITER` 6/min. PINs are PBKDF2-SHA256, 20k iterations, stored as
+`TAB_LIMITER` 30/min, `ORDER_IP_LIMITER` 60/min, `PIN_LIMITER` 20/min (also per tab for PIN changes); per tab
+`ORDER_LIMITER` 6/min. PINs are PBKDF2-SHA256, 20k iterations, stored as
 `pbkdf2$<iterations>$<hex>` (a bare hex hash is read as the earlier 100k format); the 5-wrong-PINs lockout is what
 protects a 4-digit PIN.
 
@@ -89,7 +81,7 @@ All POS responses are `Cache-Control: no-store`; errors are `{ error, code, ... 
 | DELETE | `/items/:id` | [tab] | cancel own item while `received`/`needs_reply`, else 409 `in_progress` |
 | POST | `/items/:id/reply` | [tab] | answer the bartender's question (`needs_reply` -> `received`) |
 | POST | `/items/:id/rating` | [tab] | `{ rating: -1\|0\|1 }` on a completed item |
-| GET | `/queue?v=2` | staff | `{ bar, open, done, low }`; `low` is under "Stock countdown" (also with header `X-POS: 2`); without it `/queue` keeps the legacy shape |
+| GET | `/queue` | staff | `{ bar, open, done, low }`; `low` is under "Stock countdown" (the site still adds `?v=2`, which is ignored) |
 | GET, POST | `/options` | owner | switch drink options on and off; see "Drink options" |
 | POST | `/items/:id/status` | staff | `{ status, version, reason? }`; enforced transitions, 409 `stale` / `bad_transition` |
 | POST | `/items/:id/ask` | staff | `{ message, version }` question on a custom item |
@@ -98,7 +90,7 @@ All POS responses are `Cache-Control: no-store`; errors are `{ error, code, ... 
 | POST | `/items/:id/save-to-ba` | owner | completed custom -> draft cocktail in `BA_DRAFT_BAR` (needs `BA_WRITE_TOKEN`, else 503) |
 | POST | `/bar/pause` | staff | `{ paused, message? }` |
 | POST | `/menu/86` | staff | `{ slug, out }` per night |
-| POST | `/bar/close` | staff | `{ open_items?: 'cancel'\|'complete' }`; open items and no choice -> 409 `open_items`. No body at all (legacy site) closes and cancels leftovers |
+| POST | `/bar/close` | staff | `{ open_items?: 'cancel'\|'complete' }`; open items and no choice -> 409 `open_items`. No body at all closes and cancels leftovers |
 | GET | `/stats/nights`, `/stats/nights/:id`, `/stats/export.csv?night=<id>` or `?from=&to=` | owner | per-night summary and CSV (formula-injection safe). `night` wins over from/to. `from`/`to` are full ISO instants or `YYYY-MM-DD` (UTC; a bare `to` date includes that whole day); bounds compare against the item's `created_at` |
 
 **Round checks, in order:** same `Idempotency-Key` from the tab within 24 h returns the original round (200), and
@@ -117,11 +109,10 @@ declined/cancelled -> received only within 10 minutes, and only while that night
 
 **Cron** (`*/5 * * * *`, dispatched in `src/cron.ts`; the photo job keeps `17 */6 * * *`): Ready items older than
 30 min become completed (`status_reason: "auto"`); a night opened 4+ h ago with no round, item change,
-open/pause/86 action or legacy `/orders` order created/updated in the last 4 h is closed and its leftovers cancelled
-("Bar closed"). The legacy `POST /orders` also honours pause (409, pause message) and the night's 86 list (409). Thresholds are constants
-in `src/pos.ts`.
+open/pause/86 action in the last 4 h is closed and its leftovers cancelled
+("Bar closed"). Thresholds are constants in `src/pos.ts`.
 
-**Realtime events** on the QueueHub socket (in addition to the legacy `order.*`, `bar.opened`, `bar.closed`):
+**Realtime events** on the QueueHub socket (in addition to `bar.opened`, `bar.closed`):
 `round.created {round}`, `item.updated {item, round_id}`, `round.updated {round}`, `bar.updated {bar}`,
 `tab.updated {tab_id}` (rename/ban/merge/delete), `stock.updated {low}`. Unknown types mean "refetch".
 
@@ -222,14 +213,11 @@ Server to client messages (JSON text frames):
 | `type` | Fields | When |
 | --- | --- | --- |
 | `hello` | `role`, `at` | right after connecting |
-| `order.created` | `order`, `at` | a guest placed an order |
-| `order.updated` | `order`, `at` | any status change, including `Cancelled` by a guest or staff |
 | `bar.opened` | `at` | `POST /bar/open` |
 | `bar.closed` | `at` | `POST /bar/close` |
 | `pong` | | reply to a ping |
 
-`order` has the same shape as `GET /orders/:id` (`id, guest_name, cocktail_slug, cocktail_name, qty, notes,
-status, status_reason, created_at, updated_at`); session hashes are never sent. `at` is an ISO timestamp.
+Round and item events are listed under "POS v2" above. `at` is an ISO timestamp.
 Ignore unknown types so new ones can be added later.
 
 Client to server: only `{"type":"ping"}`, answered with `{"type":"pong"}`. Send it every 30 s; if no pong
@@ -239,8 +227,7 @@ Close codes: `4001` means the staff session behind the ticket expired: sign in a
 reconnect with backoff (1 s, 2 s, 4 s ... up to 30 s) and a new ticket.
 
 **Always keep polling as a fallback.** While the socket is not open, poll `/queue` every 5 s as before;
-stop polling once it is open again. Guests' `/orders/mine` page keeps polling (every 10 s) and also gets
-Web Push (below).
+stop polling once it is open again.
 
 Example client:
 
@@ -275,7 +262,7 @@ function connectQueue(token, onEvent, onState) {
     ws.onmessage = e => {
       const msg = JSON.parse(e.data);
       if (msg.type === 'pong') return clearTimeout(pongTimer);
-      onEvent(msg); // order.created / order.updated / bar.opened / bar.closed / hello
+      onEvent(msg); // round.created / item.updated / bar.updated / hello ...
     };
     ws.onclose = e => {
       clearInterval(pingTimer); clearTimeout(pongTimer);
@@ -313,17 +300,10 @@ for 30 minutes and the 5-minute cron keeps trying; a late alert says how old it 
 Logs) and never affect the order. The home route needs `CREATOR_URL`, `CREATOR_TOKEN` and `NTFY_URL` in the
 creator's `.env`; without them every alert goes straight to ntfy.
 
-**Web Push (guest's phone, order Ready or Declined).** The site's service worker subscribes with the
-VAPID key from `/push/key` and sends the subscription to `POST /push/subscribe`. Subscriptions belong to the
-signed-in session and expire with its token. When staff set an order to `Ready` or `Declined`, every
-subscription of the guest who placed it gets a push; subscriptions the push service reports gone (404/410)
-are deleted. Only endpoints on the major push services (Google FCM, Mozilla, Apple, Windows WNS) are accepted.
-Payload the service worker receives (`event.data.json()`):
-
-```json
-{ "type": "order.status", "title": "Your drink is ready", "body": "2x Final Ward is ready at the bar",
-  "order": { "id": "A1B2C3D4E5", "status": "Ready", "status_reason": null, "cocktail_name": "Final Ward", "qty": 2 } }
-```
+**Web Push (guest's phone).** The site's service worker subscribes with the VAPID key from `/push/key` and
+sends the subscription to `POST /push/subscribe` with its `X-Tab-Key`. What is sent, and when, is under POS v2.
+Subscriptions the push service reports gone (404/410) are deleted. Only endpoints on the major push services
+(Google FCM, Mozilla, Apple, Windows WNS) are accepted.
 
 Encryption (RFC 8291, aes128gcm) and VAPID (RFC 8292, ES256) are implemented with Web Crypto in `src/webpush.ts`
 and tested against the RFC 8291 test vector. On iPhone, Web Push only works after the site is added to the Home Screen.
@@ -564,7 +544,7 @@ Deploy: apply migration 0014 (it only adds a table) before `npm run deploy`, the
 5. In Bar Assistant (Settings > Personal access tokens), create a token with only `cocktails.read`,
    `ingredients.read`, `bars.read` and `menu.read`. Then set secrets:
    ```bash
-   npx wrangler secret put JWT_SECRET               # same value as streeter-pos and inventory
+   npx wrangler secret put JWT_SECRET               # long random value; changing it signs everyone out
    npx wrangler secret put OWNER_PASSWORD
    npx wrangler secret put STAFF_PASSWORD
    npx wrangler secret put FRIEND_PASSWORD
@@ -622,9 +602,6 @@ Deploy: apply migration 0014 (it only adds a table) before `npm run deploy`, the
 4. `STAFF_PASSWORD=... CUSTOMER_PASSWORD=... node scripts/smoke.mjs` (non-destructive POS checks), and with the
    bar open `CUSTOMER_PASSWORD=... OWNER_PASSWORD=... node scripts/smoke.mjs --pos` for one round trip.
 
-The deployed (old) site keeps working: `/queue` serves the legacy shape unless `?v=2`, and `POST /bar/close` without
-a body behaves as before.
-
 ### Migration 0004 (one open night, PIN cap per IP)
 
 Apply `0004_one_open_night.sql` **before** deploying the Worker that uses it
@@ -640,11 +617,10 @@ Worker keeps working on the migrated database.
 ```bash
 node scripts/smoke.mjs                                    # public: bar, menu, list, detail, no spec leaks, bad password, CORS
 STAFF_PASSWORD=... FRIEND_PASSWORD=... node scripts/smoke.mjs   # + friend sees specs, staff queue, live WebSocket
-STAFF_PASSWORD=... CUSTOMER_PASSWORD=... node scripts/smoke.mjs --order   # + one test order, then cancels it (bar must be open)
 ```
 
 Set `API_BASE` to test somewhere else (for example `API_BASE=http://127.0.0.1:8787/api/v2` against `npm run dev`).
-Read-only unless `--order` or `--pos` is passed. `--pos` opens a tab named "Smoke test", sends one custom round
+Read-only unless `--pos` is passed. `--pos` opens a tab named "Smoke test", sends one custom round
 (you get an ntfy), cancels it, and deletes the tab when `OWNER_PASSWORD` is set.
 
 ## Develop

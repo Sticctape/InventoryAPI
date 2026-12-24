@@ -1,11 +1,9 @@
 #!/usr/bin/env node
-// Post-deploy smoke test for streeter-api. Read-only unless --order is passed.
+// Post-deploy smoke test for streeter-api. Read-only unless --pos is passed.
 //
 //   node scripts/smoke.mjs                                   # public checks against https://streeter.cc/api/v2
 //   STAFF_PASSWORD=... node scripts/smoke.mjs                # + staff login, queue, live WebSocket
 //   FRIEND_PASSWORD=... node scripts/smoke.mjs               # + friend sees specs
-//   STAFF_PASSWORD=... CUSTOMER_PASSWORD=... node scripts/smoke.mjs --order
-//                                                            # + places one test order and cancels it (bar must be open)
 //   CUSTOMER_PASSWORD=... [OWNER_PASSWORD=...] node scripts/smoke.mjs --pos
 //                                                            # + POS v2: opens a tab, sends one round, cancels it,
 //                                                            #   and (with OWNER_PASSWORD) deletes the test tab again
@@ -15,7 +13,6 @@
 
 const BASE = (process.env.API_BASE || 'https://streeter.cc/api/v2').replace(/\/+$/, '');
 const ORIGIN = process.env.ORIGIN || 'https://streeter.cc';
-const PLACE_ORDER = process.argv.includes('--order');
 const POS_ROUND = process.argv.includes('--pos');
 let failures = 0;
 
@@ -237,35 +234,11 @@ if (process.env.STAFF_PASSWORD) {
   if (staffToken) {
     await check('GET /queue', async () => {
       const r = await call('/queue', { token: staffToken });
-      expect(r.status === 200, `status ${r.status}`);
-      return `${r.json?.orders?.length ?? 0} open orders`;
-    });
-    await check('GET /queue?v=2 (POS v2 shape)', async () => {
-      const r = await call('/queue?v=2', { token: staffToken });
       expect(r.status === 200 && r.json?.bar && Array.isArray(r.json.open) && Array.isArray(r.json.done), `status ${r.status}`);
       return `${r.json.open.length} open rounds, ${r.json.done.length} done`;
     });
     await check('Live queue WebSocket', () => socketCheck(staffToken));
   }
-}
-
-if (PLACE_ORDER) {
-  console.log('\nOrder round trip (--order)');
-  await check('Guest order then cancel', async () => {
-    expect(process.env.CUSTOMER_PASSWORD, 'set CUSTOMER_PASSWORD');
-    const bar = await call('/bar');
-    expect(bar.json?.open, 'the bar is closed: open it on /queue/ first');
-    const menu = await call('/menu');
-    const slug = JSON.stringify(menu.json).match(/"slug"\s*:\s*"([^"]+)"/)?.[1];
-    expect(slug, 'tonight\'s menu is empty');
-    const { token } = await login('customer', process.env.CUSTOMER_PASSWORD);
-    const o = await call('/orders', { method: 'POST', token, body: { name: 'Smoke test', cocktail: slug, qty: 1, notes: 'ignore - automated check' } });
-    expect(o.status === 200 || o.status === 201, `order returned ${o.status} ${JSON.stringify(o.json)}`);
-    const id = o.json?.order?.id ?? o.json?.id;
-    const d = await call(`/orders/${encodeURIComponent(id)}`, { method: 'DELETE', token });
-    expect(d.status === 200, `cancel returned ${d.status}`);
-    return `order ${id} placed and cancelled`;
-  });
 }
 
 if (process.env.CUSTOMER_PASSWORD) {
