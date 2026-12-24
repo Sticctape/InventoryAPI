@@ -45,7 +45,7 @@ const KINDS: [kind: string, family: string, match: RegExp][] = [
 const familyOf = (kind: string) => KINDS.find(k => k[0] === kind)?.[1];
 const FLAVORED = /\b(cream|sloe|cherry|apricot|peach|blackberry|pineapple|coconut|banana|coffee|apple(?! brandy)|honey|cinnamon|vanilla|caramel|peanut butter|raspberry|strawberry|mango|grapefruit|citron)\b/; // sold as whiskey, gin or rum, poured for the flavor
 const TOO_STRONG = /\boverproof\b/; // a splash in a tiki drink, not a full pour in someone's sour
-const KEPT_BACK = /\bardbeg\b/; // bottles for sipping, not for swapping into a cocktail
+const KEPT_BACK = /\b(ardbeg|mead cask)\b/; // bottles for sipping, not for swapping into a cocktail
 const LIQUEUR = /\b(amaretto|disaronno|limoncello|sambuca|kahlua|baileys|benedictine|drambuie|frangelico|galliano|midori)\b/; // names that don't say so
 const NO_ALCOHOL = /\b(non alcoholic|alcohol free|zero proof|mocktails?|virgin)\b/;
 const SWEET = /\b(syrups?|sugar|honey|agave|nectar|maple|grenadine|orgeat|falernum|cordial|cream of coconut|coco lopez|jam|marmalade|cola|tonic|lemonade|ginger beer|ginger ale|sweet vermouth|creme de|curacao|triple sec|cointreau|maraschino|pineapple juice|orange juice|apple juice|puree|cider)\b/;
