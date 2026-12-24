@@ -7,6 +7,7 @@ import type { Context, Hono } from 'hono';
 import {
   BRAND_MAX, KINDS, MAX_SPARES, MAX_TARGET, allBottles, bottleTitle, byShelf, onHand, publicBottle, shortBy, type BottleRow,
 } from './bottles';
+import { barToday } from './dates';
 import type { AppEnv, Env } from './env';
 import { jsonBody } from './http';
 import { newId } from './nights';
@@ -307,7 +308,7 @@ async function buy(env: Env, op: string, { line, bottle, item }: { line: Line; b
       DB.prepare(`INSERT INTO bottles (id, brand, name, kind, size_ml, level_ml, spares, counted_at, listed, ingredient_id, ingredient_name, bought_on, created_at, updated_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)`)
         .bind(id, line.label, line.label, guessKind(line.label, line.section), NEW_BOTTLE_ML, NEW_BOTTLE_ML, qty - 1, at,
-          line.ingredient_id, line.ingredient_id === null ? null : line.label, at.slice(0, 10), at, at),
+          line.ingredient_id, line.ingredient_id === null ? null : line.label, barToday(new Date(at)), at, at),
       DB.prepare('INSERT INTO shopping_bought (id, bottle_id, label, qty, opened, created, item, bought_at) VALUES (?, ?, ?, ?, 1, 1, ?, ?)')
         .bind(op, id, line.label, qty, was, at),
     );

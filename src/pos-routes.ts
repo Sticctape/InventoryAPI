@@ -4,6 +4,7 @@ import type { Context, Hono } from 'hono';
 import { sha256Hex } from './auth';
 import { BarAssistantError } from './ba';
 import { BaWriteError, createDraft, draftCocktail, draftId, findDraftByName } from './bawrite';
+import { barToday } from './dates';
 import type { AppEnv, Env, Role, Session } from './env';
 import { defer, ip, jsonBody, limited, requireQueueRole, role } from './http';
 import { cocktail, menu, menuCocktails } from './menu';
@@ -647,7 +648,7 @@ export function registerPosRoutes(app: Hono<AppEnv>) {
       : await exportCsv(c.env, parseBound(c.req.query('from'), false), parseBound(c.req.query('to'), true));
     return c.body(csv, 200, {
       'Content-Type': 'text/csv; charset=utf-8',
-      'Content-Disposition': `attachment; filename="streeters-drinks-${new Date().toISOString().slice(0, 10)}.csv"`,
+      'Content-Disposition': `attachment; filename="streeters-drinks-${barToday()}.csv"`,
       'Cache-Control': 'no-store',
     });
   });

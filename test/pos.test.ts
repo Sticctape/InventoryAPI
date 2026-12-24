@@ -852,8 +852,12 @@ describe('stats and CSV', () => {
     expect(s.by_hour.reduce((n: number, h: any) => n + h.count, 0)).toBe(3);
     expect((await json('GET', '/stats/nights/NOPE', undefined, { token: owner })).status).toBe(404);
 
-    const r = await call('GET', '/stats/export.csv?from=2000-01-01', undefined, { token: owner });
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2027-01-01T01:30:00Z')); // still New Year's Eve at the bar
+    const r = await call('GET', '/stats/export.csv?from=2000-01-01', undefined, { token: await login('own') });
+    vi.useRealTimers();
     expect(r.headers.get('Content-Type')).toContain('text/csv');
+    expect(r.headers.get('Content-Disposition')).toContain('streeters-drinks-2026-12-31.csv');
     const lines = (await r.text()).trim().split('\r\n');
     expect(lines[0]).toBe('night_id,round_id,item_id,created_at,tab_name,tab_code,type,drink,for_name,status,status_reason,ready_seconds,rating');
     expect(lines).toHaveLength(4);
@@ -1207,19 +1211,19 @@ describe('review fixes', () => {
       await json('POST', `/items/${a.id}/status`, { status: 'cancelled', version: 1 }, { token: staff }); // one custom at a time
       const b = (await order(guest, key, [customItem()])).body.round.items[0];
       env.BA_WRITE_TOKEN = 'ba-write';
-      const at = new Date().toISOString();
+      const at = '2027-01-01T01:30:00.000Z'; // still New Year's Eve at the bar
       setItem(a.id, { status: 'completed', completed_at: at });
       setItem(b.id, { status: 'completed', completed_at: at });
       expect((await save(a.id)).status).toBe(200);
       const nameA = baDrafts.at(-1)!.name;
-      expect(nameA).toBe(`Custom for Mike ${at.slice(0, 10)} #${a.id}`);
+      expect(nameA).toBe(`Custom for Mike 2026-12-31 #${a.id}`);
       baDrafts.at(-1)!.id = 501; // A's cocktail in BA
       // B's earlier attempt crashed and left a claim that has expired.
       setItem(b.id, { ba_cocktail_slug: `pending:${Date.now() - 3 * 60_000}` });
       const r = await save(b.id);
       expect(r.status).toBe(200);
       expect(r.body.item.ba_cocktail_id).toBe(777); // its own new draft, not A's 501
-      expect(baDrafts.at(-1)!.name).toBe(`Custom for Mike ${at.slice(0, 10)} #${b.id}`);
+      expect(baDrafts.at(-1)!.name).toBe(`Custom for Mike 2026-12-31 #${b.id}`);
     });
 
     it('keeps the claim when BA is unreachable, then searches again once it expires', async () => {

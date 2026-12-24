@@ -165,12 +165,15 @@ describe('things added by hand', () => {
   });
 
   it('turns a bought bottle into a full one on the shelf, off the public page until it is filled in', async () => {
+    vi.setSystemTime(new Date('2027-01-01T01:00:00Z')); // 8 pm on New Year's Eve at the bar
+    owner = await login('own');
     const { line } = (await add({ label: 'Sweet Vermouth', ingredient_id: 12, note: '+2 drinks', qty: 2 })).body;
     const r = (await buy(line)).body;
     expect(r.lines).toEqual([]);
     expect(r.bought).toMatchObject([{ label: 'Sweet Vermouth', qty: 2, new_bottle: true }]);
     expect(bottle(r.bought[0].bottle_id)).toMatchObject({
       brand: 'Sweet Vermouth', name: 'Sweet Vermouth', kind: 'fortified', size_ml: 750, level_ml: 750, spares: 1, listed: 0, ingredient_id: 12, ingredient_name: 'Sweet Vermouth',
+      bought_on: '2026-12-31',
     });
     expect((await api('GET', '/shelf', undefined, null)).body.bottles).toEqual([]);
     expect((await api('GET', '/bottles')).body.bottles).toHaveLength(1);

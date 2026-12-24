@@ -2,6 +2,7 @@
 // for RUN_DAYS, or until the next one starts. With nothing running the spot is empty and the site hides it.
 import type { Context, Hono } from 'hono';
 import { BarAssistantError, barCocktail, barCocktailsByIds } from './ba';
+import { barToday } from './dates';
 import type { AppEnv, Env, Role } from './env';
 import { jsonBody, role } from './http';
 import { newId } from './nights';
@@ -14,7 +15,6 @@ type C = Context<AppEnv>;
 export const RUN_DAYS = 7;
 export const BLURB_MAX = 280;
 const PAST_SHOWN = 8;
-const BAR_TIME_ZONE = 'America/Detroit';
 const COCKTAIL_SLUG = /^[a-z0-9-]{1,120}$/;
 
 interface FeaturedRow {
@@ -30,11 +30,7 @@ interface FeaturedRow {
 // Dates (YYYY-MM-DD strings, so they compare as text)
 // ---------------------------------------------------------------------------
 
-export function barToday(now = new Date()): string {
-  const parts = new Intl.DateTimeFormat('en-US', { timeZone: BAR_TIME_ZONE, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(now);
-  const get = (type: string) => parts.find(p => p.type === type)!.value;
-  return `${get('year')}-${get('month')}-${get('day')}`;
-}
+export { barToday };
 
 export function addDays(date: string, days: number): string {
   const d = new Date(`${date}T00:00:00Z`);
