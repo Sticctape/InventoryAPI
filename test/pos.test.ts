@@ -317,7 +317,7 @@ describe('rounds', () => {
     const r = await order(guest, key, [menuItem({ for_name: 'Sue', notes: 'less\nsweet' }), menuItem(), customItem()], 'same-key-123');
     expect(r.status).toBe(201);
     const round = r.body.round;
-    expect(round.tab).toEqual({ id: tab.id, name: 'Mike', code: tab.code, drinks_tonight: 3 });
+    expect(round.tab).toEqual({ id: tab.id, name: 'Mike', code: tab.code, drinks_tonight: 3, kiosk: false });
     expect(round.items.map((i: any) => [i.type, i.cocktail_name, i.status, i.version])).toEqual([
       ['menu', 'Final Ward', 'received', 1], ['menu', 'Final Ward', 'received', 1], ['custom', 'Custom request', 'received', 1],
     ]);
@@ -347,6 +347,15 @@ describe('rounds', () => {
     expect([a.status, b.status].sort()).toEqual([200, 201]);
     expect(a.body.round.id).toBe(b.body.round.id);
     expect((raw().prepare('SELECT COUNT(*) AS n FROM items').get() as any).n).toBe(1);
+  });
+
+  it('a same-key replay gets its round even when the body has gone bad', async () => {
+    await openBar();
+    const { key } = await newTab(guest);
+    const first = await order(guest, key, [menuItem()], 'replay-key-1');
+    const again = await order(guest, key, [], 'replay-key-1');
+    expect(again.status).toBe(200);
+    expect(again.body.round.id).toBe(first.body.round.id);
   });
 
   it('a plain round gets a normal-priority ntfy', async () => {
