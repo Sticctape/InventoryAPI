@@ -74,7 +74,7 @@ describe('a full shelf', () => {
     expect(offer([line(303, 'Citadelle Gin', 60)], {}, shelf)!.swaps).toEqual(["Laird's Apple Brandy"]);
   });
   it('keeps the sipping bottles back', () => {
-    const shelf = ['Ardbeg 17 Year Scotch', 'Monkey Shoulder Scotch', 'Citadelle Gin', "Dragon's Milk Origin D&D Mead Cask Whiskey"].map((name, i) => ing(310 + i, name));
+    const shelf = ['Ardbeg 17 Year Scotch', 'Monkey Shoulder Scotch', 'Citadelle Gin', "Dragon's Milk Origin D&D Mead Cask Whiskey", 'Hibiki Harmony Japanese Whisky'].map((name, i) => ing(310 + i, name));
     expect(offer([line(312, 'Citadelle Gin', 60)], {}, shelf)!.swaps).toEqual(['Monkey Shoulder Scotch']);
   });
   it('knows liqueurs by name', () => {
@@ -261,13 +261,35 @@ describe('owner switches', () => {
     page = (await api('GET', '/options', undefined, owner)).body;
     expect([page.on, page.categories[0].items[0].on]).toEqual([false, true]);
   });
+  it('a bottle off for every drink, and back on', async () => {
+    const swapBottle = (bottle_id: string, on: boolean, token: string | null = owner) => api('POST', '/options', { bottle_id, on }, token);
+    const bottles = async () => (await api('GET', '/options', undefined, owner)).body.bottles;
+    expect((await bottles()).find((b: any) => b.id === '6')).toEqual({ id: '6', name: 'Del Maguey Vida', kind: 'mezcal', on: true });
+    expect((await bottles()).map((b: any) => b.name)).not.toContain('Smirnoff Vodka'); // not in stock
+
+    expect((await swapBottle('6', false, staff)).status).toBe(403);
+    expect((await swapBottle('6', false)).status).toBe(200);
+    expect((await bottles()).find((b: any) => b.id === '6').on).toBe(false);
+    expect((await offered()).swaps).toEqual(SWAPS.filter(s => s !== 'Del Maguey Vida'));
+    expect((await order({ base: 'Del Maguey Vida' })).body.code).toBe('option_unavailable');
+
+    await swapBottle('6', true);
+    expect((await offered()).swaps).toEqual(SWAPS);
+    expect((await order({ base: 'Del Maguey Vida' })).status).toBe(201);
+  });
+  it('a bottle that starts off can be switched on', () => {
+    const shelf = buildShelf([ing(320, 'Hibiki Harmony Japanese Whisky'), ing(321, 'Citadelle Gin')]);
+    const swaps = (list: typeof shelf) => offerFor(fromBa(drink([line(321, 'Citadelle Gin', 60)])), list)!.swaps;
+    expect(swaps(shelf)).toEqual([]);
+    expect(swaps(shelf.map(b => ({ ...b, allowed: true })))).toEqual(['Hibiki Harmony Japanese Whisky']);
+  });
   it('are for the owner only', async () => {
     for (const [token, status] of [[null, 401], [guest, 403], [friend, 403], [staff, 403]] as const) {
       expect((await api('GET', '/options', undefined, token)).status).toBe(status);
       expect((await switchTo('42', false, token)).status).toBe(status);
     }
     expect(await offered()).not.toBeNull();
-    for (const bad of [{ cocktail_id: 42, on: true }, { cocktail_id: 'x', on: true }, { cocktail_id: '42' }, null]) {
+    for (const bad of [{ cocktail_id: 42, on: true }, { cocktail_id: 'x', on: true }, { cocktail_id: '42' }, { bottle_id: '*', on: true }, { bottle_id: 6, on: true }, { bottle_id: '6' }, { cocktail_id: '42', bottle_id: '6', on: true }, null]) {
       expect((await api('POST', '/options', bad, owner)).status).toBe(400);
     }
   });
