@@ -38,7 +38,7 @@ Bump `<ROLE>_TOKEN_VERSION` to sign out everyone with that role.
 | GET | `/cocktails` | public | `q`, `ingredient`, `tag`/`glass`/`method`/`collection` (numeric ids), `in_stock`, `sort`, `page`; 24 per page |
 | GET | `/cocktails/:slug` | public | filtered by role; spec roles also get `dilution_percentage` from the BA method (batch calculator) |
 | GET | `/featured` | public | the drink of the week, or null; see "Drink of the week" |
-| GET | `/song-art/:id` | public | cover of the song playing now; see "Now playing" |
+| GET | `/song-art/:code` | whoever has the code (signed-in people get it) | cover of the song playing now; see "Now playing" |
 | POST | `/bar/open`, `/bar/close` | staff, owner | ordering only works while open |
 | POST | `/orders` | customer+ | `{ name, cocktail: slug, qty?, notes? }`; tonight's menu only; 3 open per guest |
 | GET | `/orders/mine` | customer+ | this phone's orders |
@@ -501,12 +501,15 @@ recipes. Create a token for it with `cocktails.read` and `cocktails.write` (the 
 ## Now playing
 
 `GET /bar` carries `now_playing`: `{ title, artists, album, art, url }`, the song on the owner's Spotify while the bar is
-open, or null (closed, paused, an ad, a podcast, a local file, not connected). The site shows it on `/menu/` and `/queue/`;
+open, or null (closed, paused, an ad, a podcast, a local file, not connected). Only signed-in people get it, any role; for
+everyone else the field isn't there. The site shows it on `/menu/` and `/queue/`;
 the owner connects Spotify on `/now-playing/`. Code: `src/spotify.ts`; state: the one row in D1 `spotify` (migration 0014).
 
 - `/bar` never waits for Spotify. It sends the last answer and refreshes it afterwards. All requests together ask Spotify
   at most every 15 seconds, and only while the bar is open. If Spotify is down the song stays up until it should be over.
-- Guests' phones never talk to Spotify: the cover comes through `/song-art/`, which only serves the song playing now.
+- Guests' phones never talk to Spotify: the cover comes through `/song-art/`, which only serves the song playing now. An
+  `<img>` can't send a login, so the address holds a code made with `JWT_SECRET` instead of Spotify's public image id.
+  Nobody signed out can guess it, or test whether a song they have in mind is playing.
 - The only permission is `user-read-currently-playing`. Playlists, devices and account details are never read or stored.
 - Spotify ends every approval after 180 days. The owner page shows the date; pressing Renew there starts a new 180 days.
 - Spotify's terms: show their logo and link the song to Spotify. Keep both if you change how it looks.

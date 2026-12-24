@@ -113,7 +113,7 @@ app.get('/bar', async c => {
     subtitle: b.subtitle ?? null,
     description: b.description ?? null,
     ...state, // open, opened_at, night_id, paused, pause_message, eighty_six, party
-    now_playing: await nowPlaying(c, state.open),
+    ...await nowPlaying(c, state.open), // signed-in only
   });
 });
 
