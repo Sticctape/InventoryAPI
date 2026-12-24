@@ -4,7 +4,7 @@ import type { Context, Hono } from 'hono';
 import { QUEUE_ROLES, b64url, roleForPassword, sha256Hex } from './auth';
 import type { AppEnv, Env } from './env';
 import { ip, jsonBody, limited } from './http';
-import { newId } from './orders';
+import { newId } from './nights';
 import { barState } from './pos';
 import { fail, needStaff, ok, parseRoundItems, submitRound } from './pos-routes';
 import { TAB_NAME_MAX, dropUnusedTab, insertTab, isTabKey } from './tabs';

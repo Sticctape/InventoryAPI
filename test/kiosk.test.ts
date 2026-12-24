@@ -138,7 +138,7 @@ describe('the key does nothing else', () => {
   it('every other route sees a signed-out visitor', async () => {
     const { key } = await setUp();
     expect((await api('GET', '/me', { kiosk: key })).body.role).toBeNull();
-    for (const [m, p] of [['GET', '/queue?v=2'], ['GET', '/rounds/mine'], ['POST', '/rounds'], ['POST', '/tabs'], ['POST', '/orders'], ['GET', '/tabs'], ['GET', '/kiosks'],
+    for (const [m, p] of [['GET', '/queue?v=2'], ['GET', '/rounds/mine'], ['POST', '/rounds'], ['POST', '/tabs'], ['GET', '/tabs'], ['GET', '/kiosks'],
       ['POST', '/kiosks'], ['POST', '/bar/close'], ['GET', '/stats/nights'], ['GET', '/bottles']] as const) {
       expect([p, (await api(m, p, { kiosk: key, ...(m === 'POST' ? { body: {} } : {}) })).status]).toEqual([p, 401]);
     }
