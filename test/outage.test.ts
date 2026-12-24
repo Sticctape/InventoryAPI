@@ -80,6 +80,46 @@ describe('Bar Assistant hangs', () => {
     expect((await call('GET', '/menu')).status).toBe(200);
     expect(menuCalls()).toBe(tried);
   });
+
+  it('one slow search leaves the menu alone, and any answer ends the wait for it', async () => {
+    const frd = await login('frd');
+    await call('GET', '/menu');
+    const menuCalls = () => ba.calls.filter(u => u.includes('/menu?')).length;
+    BA_TIMING.timeoutMs = 20;
+    hang = true;
+    expect((await call('GET', '/cocktails?q=plane', undefined, frd)).status).toBe(502);
+    hang = false;
+    let tried = menuCalls();
+    await call('GET', '/menu');
+    expect(menuCalls()).toBe(tried + 1);
+
+    hang = true;
+    await call('GET', '/menu');
+    hang = false;
+    expect((await call('GET', '/cocktails?q=plane', undefined, frd)).status).toBe(200);
+    tried = menuCalls();
+    await call('GET', '/menu');
+    expect(menuCalls()).toBe(tried + 1);
+  });
+
+  it('still shows the bottles page', async () => {
+    const own = await login('own');
+    const list = vi.fn(async (_url: string, init?: RequestInit) => (hang
+      ? new Promise<Response>((_, reject) => init?.signal?.addEventListener('abort', () => reject(init.signal!.reason)))
+      : Response.json({ data: [{ id: 1, name: 'Gin' }], meta: { last_page: 1 } })));
+    vi.stubGlobal('fetch', list);
+    expect((await call('GET', '/bottles', undefined, own)).status).toBe(200);
+    const now = Date.now();
+    vi.spyOn(Date, 'now').mockImplementation(() => now + 10 * 60_000);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    BA_TIMING.timeoutMs = 20;
+    hang = true;
+    list.mockClear();
+    const r = await call('GET', '/bottles', undefined, own);
+    expect(r.status).toBe(200);
+    expect(list).toHaveBeenCalled();
+    expect(await r.json()).toMatchObject({ stock_checked: false });
+  });
 });
 
 it('keeps a good answer when the copy for later is refused', async () => {
