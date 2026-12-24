@@ -3,7 +3,9 @@ import type { Env } from './env';
 const EDGE_TTL = 120;              // seconds a BA response is reused at the edge
 const SNAPSHOT_TTL = 7 * 24 * 3600; // last-good copy kept in KV for outages
 const SNAPSHOT_EVERY = 30 * 60;    // write the KV copy at most this often per path
-export const BA_TIMING = { timeoutMs: 6000 }; // a homelab that hangs must not hold up a guest who can have the saved copy
+// A homelab that hangs must not hold up a guest who can have the saved copy. Without a copy to fall back on, a slow answer beats
+// none: those reads get nearly the 15 s the site itself waits.
+export const BA_TIMING = { timeoutMs: 6000, noCopyMs: 14_000 };
 const HANGING_MS = 30_000;         // after a time-out, saved copies are used right away for this long
 let hangingUntil = 0;              // per Worker instance: a cache entry would cost every read one more call
 export const forgetHanging = () => { hangingUntil = 0; }; // for tests
@@ -57,7 +59,7 @@ export async function baGet<T = unknown>(env: Env, path: string, opts: { snapsho
   let resp: Response | null = null;
   let body = '';
   try {
-    resp = await fetch(url, { headers: baHeaders(env), signal: AbortSignal.timeout(BA_TIMING.timeoutMs) });
+    resp = await fetch(url, { headers: baHeaders(env), signal: AbortSignal.timeout(opts.snapshot ? BA_TIMING.timeoutMs : BA_TIMING.noCopyMs) });
     if (resp.ok) body = await resp.text();
   } catch (err) {
     resp = null;

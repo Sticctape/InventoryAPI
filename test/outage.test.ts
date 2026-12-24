@@ -11,7 +11,7 @@ const O = 'https://streeter.cc';
 let env: Env;
 let ba: ReturnType<typeof mockBa>;
 let hang = false;
-const normalTimeout = BA_TIMING.timeoutMs;
+const normal = { ...BA_TIMING };
 
 const call = (method: string, path: string, body?: unknown, token?: string, headers: Record<string, string> = {}) =>
   app.request(`/api/v2${path}`, {
@@ -32,7 +32,7 @@ beforeEach(() => {
     return new Promise((_, reject) => init?.signal?.addEventListener('abort', () => reject(init.signal!.reason)));
   });
 });
-afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); BA_TIMING.timeoutMs = normalTimeout; });
+afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); Object.assign(BA_TIMING, normal); });
 
 describe('Bar Assistant is down', () => {
   it('still says the bar is open and still takes a round', async () => {
@@ -85,13 +85,23 @@ describe('Bar Assistant hangs', () => {
     const frd = await login('frd');
     await call('GET', '/menu');
     const menuCalls = () => ba.calls.filter(u => u.includes('/menu?')).length;
-    BA_TIMING.timeoutMs = 20;
+    BA_TIMING.noCopyMs = 20;
     hang = true;
     expect((await call('GET', '/cocktails?q=plane', undefined, frd)).status).toBe(502);
     hang = false;
     const tried = menuCalls();
     await call('GET', '/menu');
     expect(menuCalls()).toBe(tried + 1);
+  });
+
+  it('waits longer for an answer that has no saved copy', async () => {
+    const frd = await login('frd');
+    vi.stubGlobal('fetch', (input: any, init?: RequestInit) => new Promise((resolve, reject) => {
+      init!.signal!.addEventListener('abort', () => reject(init!.signal!.reason));
+      setTimeout(() => resolve(ba.fn(input, init)), 60);
+    }));
+    BA_TIMING.timeoutMs = 20;
+    expect((await call('GET', '/cocktails?q=ward', undefined, frd)).status).toBe(200);
   });
 
   it('a search that works does not send guests back to waiting for a menu that hangs', async () => {
