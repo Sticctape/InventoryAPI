@@ -450,6 +450,9 @@ export async function createRound(env: Env, o: {
       return round ? { ok: true, created: true, round } : { ok: false, code: 'tab_gone' };
     }
   } catch (err) {
+    // The database can save the round and lose the answer. It counts as made here, or nobody would announce it: the phone's retry finds it and stays quiet.
+    const saved = await getRound(env, id).catch(() => null);
+    if (saved) return { ok: true, created: true, round: saved };
     if (/FOREIGN KEY/i.test(String(err)) && !(await getTab(env, o.tab.id))) return { ok: false, code: 'tab_gone' };
     if (!/UNIQUE/i.test(String(err))) throw err;
     const existing = await roundByKey(env, o.tab.id, o.key);

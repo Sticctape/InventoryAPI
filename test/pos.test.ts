@@ -379,6 +379,26 @@ describe('rounds', () => {
     expect(hubEvents().filter(e => e.type === 'round.created')).toHaveLength(1);
   });
 
+  it.each(['the answer to the insert', 'the read right after it'])('announces a saved round when the database loses %s', async lost => {
+    await openBar();
+    const { key } = await newTab(guest);
+    await settle();
+    const db = env.DB as any;
+    const { batch, prepare } = db;
+    const gone = () => { throw new Error('D1_ERROR: Network connection lost.'); };
+    db.batch = async (stmts: unknown[]) => {
+      db.batch = batch;
+      const out = await batch(stmts);
+      if (lost === 'the answer to the insert') gone();
+      db.prepare = () => { db.prepare = prepare; gone(); };
+      return out;
+    };
+    expect((await order(guest, key, [menuItem()])).status).toBe(201);
+    await settle();
+    expect(ntfyCalls).toHaveLength(1);
+    expect(hubEvents().filter(e => e.type === 'round.created')).toHaveLength(1);
+  });
+
   describe('while the owner removes its tab', () => {
     // Runs `meanwhile` between the round request reading its tab and writing the round.
     async function orderDuring(key: string, idemKey: string, meanwhile: () => Promise<{ status: number }>) {
