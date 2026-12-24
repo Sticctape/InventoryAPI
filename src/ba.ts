@@ -66,7 +66,6 @@ export async function baGet<T = unknown>(env: Env, path: string, opts: { snapsho
   }
 
   if (resp && resp.ok) {
-    hangingUntil = 0;
     if (cache) await spare(() => cache.put(cacheKey, new Response(body, {
       headers: { 'Content-Type': 'application/json', 'Cache-Control': `max-age=${EDGE_TTL}` },
     })));

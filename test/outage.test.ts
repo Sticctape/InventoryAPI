@@ -81,7 +81,7 @@ describe('Bar Assistant hangs', () => {
     expect(menuCalls()).toBe(tried);
   });
 
-  it('one slow search leaves the menu alone, and any answer ends the wait for it', async () => {
+  it('one slow search leaves the menu alone', async () => {
     const frd = await login('frd');
     await call('GET', '/menu');
     const menuCalls = () => ba.calls.filter(u => u.includes('/menu?')).length;
@@ -89,17 +89,22 @@ describe('Bar Assistant hangs', () => {
     hang = true;
     expect((await call('GET', '/cocktails?q=plane', undefined, frd)).status).toBe(502);
     hang = false;
-    let tried = menuCalls();
+    const tried = menuCalls();
     await call('GET', '/menu');
     expect(menuCalls()).toBe(tried + 1);
+  });
 
+  it('a search that works does not send guests back to waiting for a menu that hangs', async () => {
+    const frd = await login('frd');
+    await call('GET', '/menu');
+    BA_TIMING.timeoutMs = 20;
     hang = true;
     await call('GET', '/menu');
     hang = false;
     expect((await call('GET', '/cocktails?q=plane', undefined, frd)).status).toBe(200);
-    tried = menuCalls();
-    await call('GET', '/menu');
-    expect(menuCalls()).toBe(tried + 1);
+    const tried = ba.calls.length;
+    expect((await call('GET', '/menu')).status).toBe(200);
+    expect(ba.calls.slice(tried).filter(u => u.includes('/menu?'))).toEqual([]);
   });
 
   it('still shows the bottles page', async () => {
