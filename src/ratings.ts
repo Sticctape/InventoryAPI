@@ -54,23 +54,23 @@ async function currentRatings(env: Env): Promise<Map<string, { id: number; ratin
   for (let page = 1; page <= MAX_PAGES; page++) {
     const r = await call(env, `/cocktails?bar_id=${encodeURIComponent(env.BA_BAR)}&include=ratings&per_page=100&page=${page}`);
     const body = await r.json() as { data?: { id: number; slug: string; rating?: { user?: number | string | null } }[]; meta?: { last_page?: number } };
-    for (const c of body.data ?? []) out.set(c.slug, { id: Number(c.id), rating: c.rating?.user == null ? null : Number(c.rating.user) });
+    for (const c of body.data ?? []) out.set(c.slug, { id: Number(c.id), rating: Number(c.rating?.user) || null });
     if (page >= Number(body.meta?.last_page ?? 1)) break;
   }
   return out;
 }
 
-/** Nightly. Does nothing until BA_RATINGS_TOKEN is set. Drinks no longer in the bar are left alone. */
+/**
+ * Nightly. Does nothing until BA_RATINGS_TOKEN is set. Only this job rates as the Guests member, so one of its ratings
+ * without votes behind it (every voter's tab banned or deleted) is left over and goes too.
+ */
 export async function syncRatings(env: Env) {
   if (!env.BA_RATINGS_TOKEN) return { skipped: 'BA_RATINGS_TOKEN is not set' };
-  const votes = await guestVotes(env);
+  const wanted = new Map((await guestVotes(env)).map(v => [v.slug, guestRating(v)]));
   const res = { rated: 0, removed: 0, failed: 0, left: 0 };
-  if (!votes.length) return res;
-  const now = await currentRatings(env);
-  const changes = votes.flatMap(v => {
-    const drink = now.get(v.slug);
-    const want = guestRating(v);
-    return drink && drink.rating !== want ? [{ id: drink.id, want }] : [];
+  const changes = [...await currentRatings(env)].flatMap(([slug, { id, rating }]) => {
+    const want = wanted.get(slug) ?? null;
+    return rating !== want ? [{ id, want }] : [];
   });
   res.left = Math.max(0, changes.length - MAX_WRITES);
   for (const { id, want } of changes.slice(0, MAX_WRITES)) {
