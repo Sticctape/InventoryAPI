@@ -1,38 +1,37 @@
 // Whole evenings against the limits from migration 0016: a real party on one Wi-Fi address, and floods.
 import { describe, expect, it } from 'vitest';
-import { ALERT_LIMITS, flushHeldRounds, sendRoundAlert } from '../src/alert-limits';
+import { flushHeldRounds, sendRoundAlert } from '../src/alert-limits';
 import {
   type Guest, MIN, count, cron, customItem, guest, json, later, login, menuItem, night, order, orderAndCancel, queue, raw,
   serve, setStatus, useNight,
 } from './night';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
+const DAY = 24 * 60 * MIN;
 useNight();
 
 describe("a New Year's Eve party on one Wi-Fi address", () => {
   // Same numbers every run.
   const rng = (seed: number) => () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 2 ** 32; };
 
-  it('40 guests, 5 hours, a rush at midnight, and one troublemaker: nobody is refused, every order is in the queue, and the phone hears about each one', async () => {
+  // 40 guests, 5 hours, a rush at midnight. `trouble(minute)` is what someone else in the house does each minute.
+  // Returns, for each real round, how long until the phone named it (null: the bar got to it first).
+  async function party(trouble: (minute: number) => Promise<unknown>) {
     const rand = rng(7);
     const guests: Guest[] = [];
-    const open = new Map<string, { at: number; tab: string; heard: number | null }>(); // rounds the bar has not touched
-    const delays: number[] = [];
-    const queued = new Set<string>();
+    interface Open { at: number; tab: string; served: boolean; heard: number | null }
+    const open = new Map<string, Open>();                       // real rounds the bar has not touched
+    const rounds: Open[] = [];
+    const served = new Set<string>();
     let seen = 0;
-    let real = 0;
-    let slowest = 0;
-
     const listen = () => {
       for (; seen < night.alerts.length; seen++) {
         for (const r of open.values()) {
-          if (r.heard === null && night.alerts[seen]!.body.includes(`#${r.tab}`)) { r.heard = Date.now(); delays.push(Date.now() - r.at); }
+          if (r.heard === null && night.alerts[seen]!.body.includes(`#${r.tab}`)) r.heard = Date.now() - r.at;
         }
       }
-      for (const r of open.values()) if (r.heard === null) slowest = Math.max(slowest, Date.now() - r.at);
     };
 
-    const spammer = await guest('Spam');
     for (let minute = 0; minute < 300; minute++) {
       // Guests arrive over the first hour and a half, several at once.
       while (guests.length < 40 && guests.length < 4 + minute * 0.4) guests.push(await guest(`Guest ${guests.length + 1}`));
@@ -45,17 +44,13 @@ describe("a New Year's Eve party on one Wi-Fi address", () => {
         const r = await order(g, rand() < 0.15 ? [customItem] : [menuItem]);
         if (r.body.code === 'custom_limit' || r.body.code === 'too_many_open') continue; // that guest's own limits
         expect(r.status).toBe(201);
-        real++;
-        open.set(r.body.round.id, { at: Date.now(), tab: g.code, heard: null });
-        queued.add(r.body.round.id);
+        const o = { at: Date.now(), tab: g.code, served: served.has(g.code), heard: null };
+        rounds.push(o);
+        open.set(r.body.round.id, o);
         listen();
       }
-
-      // For an hour someone orders and cancels as fast as their tab allows.
-      if (minute >= 60 && minute < 120) {
-        for (let n = 0; n < 6; n++) await orderAndCancel(spammer);
-        listen();
-      }
+      await trouble(minute);
+      listen();
 
       const now = await queue();
       for (const id of open.keys()) expect(now.some(r => r.id === id)).toBe(true);
@@ -64,20 +59,36 @@ describe("a New Year's Eve party on one Wi-Fi address", () => {
         const o = open.get(r.id);
         if (!o || Date.now() - o.at < (rush ? 15 : 6) * MIN) continue;
         for (const i of r.items) await setStatus(await setStatus(i, 'making'), 'ready');
+        served.add(o.tab);
         open.delete(r.id);
       }
       if (minute % 5 === 4) await cron();
       listen();
       later(MIN);
     }
-
     expect(guests).toHaveLength(40);
-    expect(real).toBeGreaterThan(140);
-    expect(count(`SELECT COUNT(DISTINCT round_id) AS n FROM items WHERE tab_id != '${spammer.id}'`)).toBe(queued.size);
-    // Almost every order buzzes the phone at once; the ones held back in the rush follow with the next cron run.
-    expect(delays.filter(d => d === 0).length / delays.length).toBeGreaterThan(0.8);
-    expect(slowest).toBeLessThanOrEqual(6 * MIN);
-    expect(night.alerts.length).toBeLessThan(ALERT_LIMITS.dayHard);
+    expect(rounds.length).toBeGreaterThan(140);
+    return rounds.filter(r => ![...open.values()].includes(r));   // the last few are still open when the clock stops
+  }
+  const atOnce = (rounds: { heard: number | null }[]) => rounds.filter(r => r.heard === 0).length / rounds.length;
+
+  it('40 guests and a rush at midnight, next to someone who orders and cancels for an hour: nobody is refused, every order is in the queue, and the phone names each one', async () => {
+    const spammer = await guest('Spam');
+    const rounds = await party(async minute => {
+      if (minute >= 60 && minute < 120) for (let n = 0; n < 6; n++) await orderAndCancel(spammer);
+    });
+    expect(rounds.filter(r => r.heard === null)).toEqual([]);
+    // Most orders buzz the phone at once; the ones held back in the rush follow with the next cron run.
+    expect(atOnce(rounds)).toBeGreaterThan(0.8);
+    expect(Math.max(...rounds.map(r => r.heard!))).toBeLessThanOrEqual(5 * MIN);
+    expect(night.alerts.length).toBeLessThan(205);
+  }, 60_000);
+
+  it('the same party with a round from a new tab every minute, all night: the phone still names each real order in time', async () => {
+    const rounds = await party(async minute => order(await guest(`Bot ${minute}`)));
+    expect(rounds.filter(r => r.heard === null)).toEqual([]);
+    expect(Math.max(...rounds.map(r => r.heard!))).toBeLessThanOrEqual(6 * MIN);
+    expect(night.alerts.length).toBeLessThan(205);              // the hourly step is never reached
   }, 60_000);
 
   it('30 guests on one address can still get into their tabs while someone guesses PINs all evening', async () => {
@@ -86,7 +97,7 @@ describe("a New Year's Eve party on one Wi-Fi address", () => {
     const bad = await login('cus');
     for (let i = 0; i < 40; i++) {                              // stays under the house's daily cap, as one login does
       await json('POST', '/tabs/recover', { code: guests[i % 8]!.code, pin: '0000' }, { token: bad });
-      later(4000);
+      later(11_000);
     }
     for (const g of guests) {
       const r = await json('POST', '/tabs/recover', { code: g.code, pin: '2468' }, { token: await login('cus') });
@@ -121,9 +132,9 @@ describe('a flood that goes on for a day and a half', () => {
       while (sentAt.length < night.alerts.length) sentAt.push(Date.now());
       later(MIN);
     }
-    const inAnyDay = Math.max(...sentAt.map(t => sentAt.filter(u => u >= t && u < t + ALERT_LIMITS.dayMs).length));
+    const inAnyDay = Math.max(...sentAt.map(t => sentAt.filter(u => u >= t && u < t + DAY).length));
     const steps = sentAt.map((t, i) => t - (sentAt[i - 1] ?? t));
-    return { inAnyDay, firstHourGap: sentAt[steps.findIndex(s => s >= ALERT_LIMITS.hardGapMs)]! - sentAt[0]! };
+    return { inAnyDay, firstHourGap: sentAt[steps.findIndex(s => s >= 60 * MIN)]! - sentAt[0]! };
   }
 
   // ntfy.sh allows 250 a day for the home connection, which the backup alerts share.

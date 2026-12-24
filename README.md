@@ -95,7 +95,7 @@ All POS responses are `Cache-Control: no-store`; errors are `{ error, code, ... 
 **Round checks, in order:** same `Idempotency-Key` from the tab within 24 h returns the original round (200), and
 every refusal below re-checks the key first, so a parallel retry gets the round rather than an error (replays never
 count against the rate limits);
-bar open (409 `closed`); not paused (409 `paused`); `ORDER_LIMITER` per tab and `ORDER_IP_LIMITER` per IP (429
+bar open (409 `closed`); not paused (409 `paused`); `ORDER_LIMITER` per tab and, for guests the bar has not served yet, `ORDER_IP_LIMITER` per IP (429
 `rate_limited`); every menu slug on tonight's menu and not 86'd (409 `unavailable` with `items`/`names`, whole round
 rejected); every drink option still offered (409 `option_unavailable`, same extras); at most 1 open custom per tab (409 `custom_limit`); at most 8 open items per tab, staff/owner exempt (429
 `too_many_open`). The insert itself re-checks open/paused/86/limits in SQL, so a race between the checks and the write
@@ -271,7 +271,8 @@ sockets that are already open (they end at the token's original expiry, at most 
 
 ## Notifications
 
-**ntfy (new order alert to the owner).** When `NTFY_URL` is set, every new order is POSTed there:
+**ntfy (new order alert to the owner).** When `NTFY_URL` is set, new orders are POSTed there (in a rush
+several can share one message, see "Abuse limits"):
 title `New order`, body like `Al: 2x Final Ward - less sweet`, priority `high`, tag `cocktail`.
 Unset `NTFY_URL` turns it off. ntfy.sh limits senders by IP address and Workers share theirs with other Cloudflare
 customers, so `src/alerts.ts` first sends the alert through the homelab (`POST /v1/alerts` on the creator service,
@@ -323,36 +324,40 @@ npx wrangler secret put CREATOR_ACCESS_CLIENT_SECRET
 ## Abuse limits
 
 A guest at the party and a troublemaker look the same to this API: tabs and logins are free, and everyone in the house
-shares one IP address. So no limit here blocks an address, and none of them can stop an order: every round that passes
-the round checks is in the queue the moment it is sent.
+shares one IP address. So nothing in this section can stop an order: every round that passes the round checks is in the
+queue the moment it is sent, whatever happens to its phone alert.
 
 What a guest cannot fake is being **served**: a bartender (owner or staff) marked one of the tab's drinks Ready
 (`src/served.ts`). It survives an undo, a merge and the night closing. Drinks the system completes by itself do not count.
+Guests the bar has served, friends and staff are not held to the per-IP order limit (`ORDER_IP_LIMITER`) or the per-IP
+creator limit, so nobody else in the house can use those up for them. Their own per-tab limits still apply.
 
 **Phone alerts** (`src/alert-limits.ts`, numbers in `ALERT_LIMITS`). A round's alert goes out at once, unless
 
 | Limit | Number |
 | --- | --- |
 | one tab | 3 alerts in 10 minutes, 8 in an hour |
-| all tabs the bar has not served yet, together | 36 an hour |
+| all tabs the bar has not served yet, together | 36 an hour, 90 in 24 hours |
 | everyone | 12 in 5 minutes |
 | the day | after 165 in 24 hours one per 4.5 minutes, after 205 one an hour |
 
 A round that is held back is named in the next alert that goes out ("Also waiting: Ann #2B4X") or in a "More rounds
-waiting" message from the 5-minute cron, unless the bar has touched it or the guest cancelled it by then. Once the
-day's limit slows things down, every alert says so. The day's numbers keep a flood under ntfy.sh's 250 messages a day,
-which the homelab's own alerts share.
+waiting" message from the 5-minute cron, unless the bar has touched it or the guest cancelled it by then. One message
+names as many tabs as fit (usually over 75), guests the bar has served first. The rest stay on the list for the next one, for
+up to 6 hours. A round leaves the list only after the message that names it was handed over. Once the day's limit slows
+things down, every alert says so. The day's numbers keep a flood under ntfy.sh's 250 messages a day, which the homelab's
+own alerts share.
 
 **Cocktail creator** (`src/creator-pool.ts`, numbers in `GUEST_POOL`). The creator service counts a guest's daily tries by
 tab, so a fresh tab used to be a fresh allowance. Guests the bar has not served yet now share a pool: 8 creations in any
 10 minutes (a find counts as half of one), and 40 creations and 120 finds in 24 hours, counting only tabs that are still
-not served. When it is empty they get 429 `new_guest_limit`. A guest the bar has served has their own allowance and is
-not held to the per-IP creator limit either, so nobody else can use it up. Friends, staff and the owner are never pooled.
+not served and not banned. When it is empty they get 429 `new_guest_limit`. A guest the bar has served has their own
+allowance, so nobody else can use it up. Friends, staff and the owner are never pooled.
 
 **Tab PINs** (`recoverTab()` in `src/tabs.ts`). 5 wrong PINs for a code in an hour lock out only the login that typed them.
 10 wrong PINs for a code in an hour, from everyone together, lock that tab's PIN for everyone until the hour has passed.
 100 wrong PINs in 24 hours from one address, across all codes, lock PIN recovery for that address. A try that is refused
-does not count toward any of these.
+does not count toward any of these. One login gets 6 tries a minute, so it cannot use up the 20 a minute per IP.
 
 **Turning one off.** Set the var in `wrangler.toml` and run `npm run deploy`. For right now, change it in the Cloudflare
 dashboard (Workers, streeter-api, Settings, Variables), but the next deploy puts back what `wrangler.toml` says.
@@ -370,10 +375,14 @@ dashboard (Workers, streeter-api, Settings, Variables), but the next deploy puts
   (`POST /tabs/:id/merge`, on the tabs page). To clear a lock by hand:
   `npx wrangler d1 execute streeter-api --remote --command "DELETE FROM pin_failures WHERE code = 'K7QD'"`, or
   `"DELETE FROM pin_ip_failures"` for the address lock.
-- While someone is using up the creator's pool, a guest who has not had a drink yet has to wait for their first one to be
-  marked Ready. Ordering is not affected.
-- In a flood of orders the queue itself fills up. Pause ordering or ban the tabs. The last resort is a new
-  `CUSTOMER_PASSWORD` plus a bumped `CUSTOMER_TOKEN_VERSION`, which signs every guest out.
+- Once someone has used up the creator's pool, a guest who has not had a drink yet has to wait for their first one to be
+  marked Ready, for up to a day. Banning the tabs that did it frees the day's places. So does
+  `npx wrangler d1 execute streeter-api --remote --command "DELETE FROM creator_uses"`. Ordering is not affected.
+- Someone with a script can still keep **new** guests out while it runs: the per-IP limits for signing in (60 a minute),
+  starting a tab (30), sending rounds (60) and PINs (20) are shared by everyone the bar has not served yet.
+- In a flood of orders the queue itself fills up, and after a few hours of it the phone gets one alert per 4.5 minutes,
+  then one an hour. Pause ordering or ban the tabs. The last resort is a new `CUSTOMER_PASSWORD` plus a bumped
+  `CUSTOMER_TOKEN_VERSION`, which signs every guest out.
 - The friend password is trusted: friends are not pooled.
 
 ## Party menus
@@ -651,10 +660,11 @@ Worker keeps working on the migrated database.
 
 Apply `0016_abuse_limits.sql` **before** deploying the Worker that uses it: PIN recovery writes to the new
 `pin_failures.who` column and answers 500 without it. (Phone alerts and the creator pool fall back to how they were.)
-It only adds things, so the Worker from before keeps working on the migrated database, and rolling back is
-`npx wrangler rollback`, with the migration left in place. For up to an hour after a rollback, a tab code with more than
-5 recent wrong PINs is locked for everyone (the old rule), and rounds that were waiting to be named in a phone alert are
-not (they are in the queue). With `CUSTOMER_PASSWORD` set, `scripts/smoke.mjs` checks that the column is there.
+It only adds things, so the Worker from before keeps working on the migrated database. To roll back, leave the migration
+in place, find the version from before with `npx wrangler deployments list` and run `npx wrangler rollback <version id>`
+(without an id it goes back one deployment, which may only be a changed var). For up to an hour after a rollback, a tab
+code with 5 or more recent wrong PINs is locked for everyone (the old rule), and rounds that were waiting to be named in
+a phone alert are not (they are in the queue). With `CUSTOMER_PASSWORD` set, `scripts/smoke.mjs` checks that the column is there.
 
 ## Smoke test after a deploy
 

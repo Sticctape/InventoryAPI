@@ -20,11 +20,16 @@ CREATE INDEX IF NOT EXISTS idx_owner_alerts_at ON owner_alerts (at);
 CREATE INDEX IF NOT EXISTS idx_owner_alerts_tab ON owner_alerts (tab_id, at);
 
 -- Rounds whose phone alert was held back by the limits. The round itself is in the queue as always; this
--- only remembers that the phone has not been told yet. Cleared when a later alert or the cron names them.
+-- only remembers that the phone has not been told yet. A row goes away once an alert that names it was sent.
 CREATE TABLE IF NOT EXISTS held_rounds (
   round_id TEXT PRIMARY KEY,
-  at INTEGER NOT NULL                   -- unix milliseconds
+  newcomer INTEGER NOT NULL DEFAULT 0,  -- 1 = the bar had not served the tab yet; those are named last
+  at INTEGER NOT NULL,                  -- unix milliseconds
+  claim TEXT,                           -- the alert that is about to name it, so two never name the same round
+  claimed_at INTEGER                    -- unix milliseconds; an old claim means that alert was cut off
 );
+CREATE INDEX IF NOT EXISTS idx_held_rounds_order ON held_rounds (newcomer, at);
+CREATE INDEX IF NOT EXISTS idx_held_rounds_claim ON held_rounds (claim);
 
 -- Creator requests by guests on a tab the bar had not served yet (src/creator-pool.ts). They share one
 -- pool, so a fresh tab is not a fresh allowance. Rows older than a day are pruned by the 5-minute cron.

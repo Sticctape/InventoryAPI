@@ -58,7 +58,7 @@ async function requester(c: C): Promise<Requester | Response> {
 
 export const POOL_FULL = {
   now: 'The creator is busy with new guests. Try again in a few minutes. Once the bar has made you a drink, you get your own tries.',
-  day: "New guests have used up today's creator tries. Once the bar has made you a drink, you get your own.",
+  day: "New guests have used up today's tries. Once the bar has made you a drink, you get your own.",
 };
 
 /**
@@ -157,12 +157,12 @@ export function registerCreatorRoutes(app: Hono<AppEnv>) {
     const provider = typeof body?.provider === 'string' && PROVIDERS.includes(body.provider) ? body.provider : 'default';
     if (provider !== 'default' && who.role !== 'owner') return fail(c, 403, 'forbidden', 'Only the owner can pick the model');
     // Limits come after validation so a typo doesn't burn a try. Per person first (a party shares one home IP,
-    // so one guest spamming must not lock everyone else out), then a looser per-IP ceiling. A guest the bar has
-    // served skips that ceiling, so nobody else on the house Wi-Fi can use it up for them.
+    // so one guest spamming must not lock everyone else out), then a looser per-IP ceiling for guests the bar has
+    // not served yet. Everyone else skips that one, so nobody on the house Wi-Fi can use it up for them.
     const from = await allowance(c.env, who);
     if (who.role !== 'owner') {
       if (await limited(c.env.CREATOR_LIMITER, `creator:${who.id}`)
-        || (from !== 'served' && await limited(c.env.CREATOR_IP_LIMITER, `creator-ip:${ip(c)}`))) {
+        || (who.role === 'customer' && from !== 'served' && await limited(c.env.CREATOR_IP_LIMITER, `creator-ip:${ip(c)}`))) {
         return fail(c, 429, 'rate_limited', 'Too many requests, try again in a minute');
       }
     }
@@ -183,14 +183,14 @@ export function registerCreatorRoutes(app: Hono<AppEnv>) {
       });
       if (place && !place.ok) return fail(c, 429, 'new_guest_limit', POOL_FULL[place.full]);
     }
-    // The place counts only if the creator accepted the request. Kept alive with waitUntil so a guest who closes
-    // the page mid-request does not leave it taken.
+    // A request the creator refused gives its place back. One that timed out keeps it, because the creator may have
+    // accepted it. Kept alive with waitUntil so a guest who closes the page mid-request does not leave it taken.
     const start = creatorFetch(c.env, '/v1/creations', {
       method: 'POST',
       body: { brief, mode, shelf, provider, kind, requester: { id: who.id, name: cleanText(who.name, 60), role: CREATOR_ROLE[who.role] } },
       timeoutMs: START_TIMEOUT_MS,
     }).catch(async err => {
-      if (place?.ok) await giveBack(c.env, place.use).catch(e => console.error('Creator pool give-back failed', e));
+      if (place?.ok && err instanceof CreatorError && err.answered) await giveBack(c.env, place.use).catch(e => console.error('Creator pool give-back failed', e));
       throw err;
     });
     defer(c, start.catch(() => {}));                 // reported below

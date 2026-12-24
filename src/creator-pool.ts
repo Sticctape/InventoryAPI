@@ -11,11 +11,11 @@
 //   - guests on tabs the bar has not served yet share one pool. In any 10 minutes it holds 8 creations (a
 //     find counts as half of one), so it cannot fill the creator's queue, which runs one job at a time. In
 //     any 24 hours it holds 40 creations and 120 finds, counting only tabs that are still not served: once
-//     the bar serves a guest, the places they used are free again.
+//     the bar serves a guest, or bans the tab, the places it used are free again.
 // Friends, staff and the owner are never pooled.
 //
 // Taking a place is one INSERT ... SELECT ... WHERE, so requests arriving together cannot take more than the
-// pool holds. A request the creator does not accept gives its place back.
+// pool holds. A request the creator refuses gives its place back.
 import type { Env } from './env';
 import { servedSql } from './served';
 
@@ -29,7 +29,8 @@ export const GUEST_POOL = {
 export const guestPoolOn = (env: Env) => (env.CREATOR_GUEST_POOL ?? '').trim().toLowerCase() !== 'off';
 
 const DAY_COUNT = (kind: string, since: string) =>
-  `(SELECT COUNT(*) FROM creator_uses u WHERE u.kind = ${kind} AND u.at > ${since} AND NOT ${servedSql('u.tab_id')})`;
+  `(SELECT COUNT(*) FROM creator_uses u JOIN tabs t ON t.id = u.tab_id
+     WHERE u.kind = ${kind} AND u.at > ${since} AND t.banned = 0 AND NOT ${servedSql('u.tab_id')})`;
 
 export type PoolResult = { ok: true; use: number } | { ok: false; full: 'now' | 'day' };
 
