@@ -253,15 +253,21 @@ export async function updateBottle(env: Env, id: string, version: number, input:
   }
   if (input.ingredient_id !== undefined) { sets.push('ingredient_name = ?'); args.push(ingredient); }
   const at = new Date().toISOString();
-  // Correcting the size keeps the bottle as full as it looked. Pours from before it were measured against the wrong bottle, so
-  // an undo must leave this one alone, as after a recount. The form sends the size with every save. (SET reads the old size_ml.)
+  const first = [];
   if (input.size_ml !== undefined) {
-    sets.push('level_ml = CAST(ROUND(level_ml * 1.0 * ? / size_ml) AS INTEGER)', 'counted_at = CASE WHEN level_ml IS NOT NULL AND size_ml <> ? THEN ? ELSE counted_at END');
-    args.push(input.size_ml, input.size_ml, at);
+    // Correcting the size keeps the bottle as full as it looked. The pours taken from it shrink or grow along, or an undo
+    // would put back more than fits and make a spare that never existed. Both statements read the old size, so this one goes first.
+    sets.push('level_ml = CAST(ROUND(level_ml * 1.0 * ? / size_ml) AS INTEGER)');
+    args.push(input.size_ml);
+    first.push(env.DB.prepare(
+      `UPDATE stock_moves SET ml = MAX(1, CAST(ml * 1.0 * ? / b.size_ml AS INTEGER)) FROM bottles b
+       WHERE b.id = stock_moves.bottle_id AND b.id = ? AND b.version = ? AND b.size_ml <> ?`,
+    ).bind(input.size_ml, id, version, input.size_ml));
   }
-  const r = await env.DB.prepare(`UPDATE bottles SET ${[...sets, 'version = version + 1', 'updated_at = ?'].join(', ')} WHERE id = ? AND version = ?`)
-    .bind(...args, at, id, version).run();
-  return (r.meta?.changes ?? 0) === 1;
+  const res = await env.DB.batch([...first,
+    env.DB.prepare(`UPDATE bottles SET ${[...sets, 'version = version + 1', 'updated_at = ?'].join(', ')} WHERE id = ? AND version = ?`)
+      .bind(...args, at, id, version)]);
+  return (res.at(-1)?.meta?.changes ?? 0) === 1;
 }
 
 /** Level in quarters of the bottle, 0 to 4. */

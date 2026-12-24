@@ -269,7 +269,7 @@ describe('a recount wins', () => {
     expect(itemNow(id!).poured).toBe(SLUG);
   });
 
-  it('correcting the size counts as a recount, saving the form without touching it does not', async () => {
+  it('correcting the size takes the poured amounts along, saving the form without touching it changes nothing', async () => {
     const rye = bottle(RYE, 1000, { size: 1000 });
     const [id] = await order(menuItem);
     await to(id!, 'ready');
@@ -284,10 +284,12 @@ describe('a recount wins', () => {
     expect(row(rye)).toEqual({ level_ml: 1000, spares: 0 });
     await to(id!, 'ready');
     await save({ size_ml: 750 });
-    expect(await shown()).toMatchObject({ level_ml: 733, pours: 0 });
+    expect(await shown()).toMatchObject({ level_ml: 733, pours: 1 }); // still a guess, so still on the recount list
     tick();
     await to(id!, 'making');
-    expect(row(rye)).toEqual({ level_ml: 733, spares: 0 }); // not a spare that never existed
+    expect(row(rye)).toEqual({ level_ml: 750, spares: 0 }); // not a spare that never existed
+    await to(id!, 'ready');
+    expect(row(rye)).toEqual({ level_ml: 727, spares: 0 }); // one drink, one pour
   });
 
   it('"looks right" keeps the estimate and starts the count over; uncounted bottles have nothing to confirm', async () => {
