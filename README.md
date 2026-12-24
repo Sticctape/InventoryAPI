@@ -135,7 +135,7 @@ A guest can ask for a menu drink less sweet, stronger or lighter, or with anothe
 - **Offered:** every drink in `GET /menu` and `GET /parties/:slug/menu` has `options: { less_sweet, lighter, stronger, base, swaps: string[] }`, or null when
   nothing can be changed. Names only. `base` is the recipe's largest pour of a base spirit. `swaps` are the other kinds of
   spirit in stock in Bar Assistant, without the ones whose bottles are all counted as finished: at most 2 of a kind,
-  10 in total, and nothing overproof, flavored or kept back for sipping (`KEPT_BACK`).
+  10 in total, nothing flavored, and only bottles the owner lets guests pick.
 - **Alcohol-free drinks** (no spirit, liqueur or wine, or tagged as a mocktail) never offer strength or a base. Less sweet
   needs something sweet in the recipe.
 - **Ordering:** a menu item in `POST /rounds` takes `options: { sweet?: 'less', strength?: 'lighter'|'stronger', base?: <name from swaps> }`.
@@ -147,9 +147,13 @@ A guest can ask for a menu drink less sweet, stronger or lighter, or with anothe
   and less sweet count as the recipe is written, because nobody measures those.
 - **Owner:** `GET /options` lists tonight's menu with its switches. `POST /options { cocktail_id, on }` switches one drink;
   `cocktail_id: "*"` switches the whole menu, which is the quickest way out if options get in the way on a busy night.
+- **Bottles:** `GET /options` also has `bottles: [{ id, name, kind, on }]`, every base spirit in stock. `POST /options { bottle_id, on }`
+  switches one on or off as a swap for every drink (migration 0015). Until the owner touches a switch, a bottle is on, except the ones in
+  `STARTS_OFF`: overproof ones and a few for sipping.
 - The shelf is read from Bar Assistant at most every 5 minutes and kept in KV. Trouble there only hides swaps, never the menu.
 
-Deploy order: migration 0009, then the Worker, then the site. Going back to the Worker before it is safe: it ignores the column.
+Deploy order: migrations 0009 and 0015, then the Worker, then the site. Going back to an earlier Worker is safe: it ignores the column and
+tables it doesn't know.
 
 ### Kiosk
 
