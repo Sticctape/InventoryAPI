@@ -96,7 +96,8 @@ app.get('/me', c => c.json({ role: role(c) }));
 
 app.get('/bar', async c => {
   const [bar, state] = await Promise.all([
-    baGet<any>(c.env, `/bars/${encodeURIComponent(c.env.BA_BAR)}`),
+    // Only the name and blurb come from Bar Assistant. Without them the bar is still open and taking orders.
+    baGet<any>(c.env, `/bars/${encodeURIComponent(c.env.BA_BAR)}`, { snapshot: true }).catch(() => ({})),
     barState(c.env),
   ]);
   const b = bar.data ?? bar;

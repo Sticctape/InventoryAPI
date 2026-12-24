@@ -1,0 +1,88 @@
+// The homelab is allowed to fail: guests keep the menu, the open sign and ordering.
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { app } from '../src/app';
+import { BA_TIMING } from '../src/ba';
+import type { Env } from '../src/env';
+import { makeEnv, mockBa } from './helpers';
+
+/* eslint-disable @typescript-eslint/no-explicit-any */
+
+const O = 'https://streeter.cc';
+let env: Env;
+let ba: ReturnType<typeof mockBa>;
+let hang = false;
+const normalTimeout = BA_TIMING.timeoutMs;
+
+const call = (method: string, path: string, body?: unknown, token?: string, headers: Record<string, string> = {}) =>
+  app.request(`/api/v2${path}`, {
+    method,
+    headers: { Origin: O, 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}), ...headers },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  }, env);
+const login = async (pw: string) => ((await (await call('POST', '/login', { password: pw })).json()) as any).token as string;
+
+beforeEach(() => {
+  env = makeEnv();
+  ba = mockBa();
+  hang = false;
+  vi.stubGlobal('fetch', (input: any, init?: RequestInit) => {
+    if (!hang) return ba.fn(input, init);
+    ba.calls.push(String(input));
+    return new Promise((_, reject) => init?.signal?.addEventListener('abort', () => reject(init.signal!.reason)));
+  });
+});
+afterEach(() => { vi.unstubAllGlobals(); BA_TIMING.timeoutMs = normalTimeout; });
+
+describe('Bar Assistant is down', () => {
+  it('still says the bar is open and still takes a round', async () => {
+    const [stf, cus] = [await login('stf'), await login('cus')];
+    await call('POST', '/bar/open', undefined, stf);
+    await call('GET', '/bar');
+    await call('GET', '/menu');
+    ba.state.down = true;
+
+    const bar = await call('GET', '/bar');
+    expect(bar.status).toBe(200);
+    expect(await bar.json()).toMatchObject({ name: 'Streeters', open: true });
+    expect((await call('GET', '/menu')).status).toBe(200);
+    const { tab_key } = await (await call('POST', '/tabs', { name: 'Mike' }, cus)).json() as any;
+    const round = await call('POST', '/rounds', { items: [{ type: 'menu', cocktail: 'final-ward-1' }] }, cus,
+      { 'X-Tab-Key': tab_key, 'Idempotency-Key': crypto.randomUUID() });
+    expect(round.status).toBe(201);
+  });
+
+  it('answers /bar even when there is no saved copy of the bar', async () => {
+    ba.state.down = true;
+    const r = await call('GET', '/bar');
+    expect(r.status).toBe(200);
+    expect(await r.json()).toMatchObject({ name: null, open: false });
+  });
+});
+
+describe('Bar Assistant hangs', () => {
+  it('gives up after the time limit and serves the saved copy', async () => {
+    await call('GET', '/menu');
+    hang = true;
+    BA_TIMING.timeoutMs = 20;
+    const r = await call('GET', '/menu');
+    expect(r.status).toBe(200);
+    expect(JSON.stringify(await r.json())).toContain('Final Ward');
+  });
+
+  it('uses saved copies straight away for a while after a time-out', async () => {
+    const store = new Map<string, string>();
+    vi.stubGlobal('caches', { default: {
+      match: async (k: Request) => (store.has(k.url) ? new Response(store.get(k.url)) : undefined),
+      // Only the marker is kept: this test wants the 2 minute edge copies to be gone already.
+      put: async (k: Request, v: Response) => { if (k.url.endsWith('/__hanging')) store.set(k.url, await v.text()); },
+    } });
+    await call('GET', '/menu');
+    hang = true;
+    BA_TIMING.timeoutMs = 20;
+    await call('GET', '/menu');
+    const menuCalls = () => ba.calls.filter(u => u.includes('/menu?')).length;
+    const tried = menuCalls();
+    expect((await call('GET', '/menu')).status).toBe(200);
+    expect(menuCalls()).toBe(tried);
+  });
+});
