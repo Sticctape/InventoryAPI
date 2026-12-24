@@ -347,7 +347,8 @@ waiting" message from the 5-minute cron, unless the bar has touched it or the gu
 names as many tabs as fit (usually over 75), guests the bar has served first. The rest stay on the list for the next one, for
 up to 6 hours. Every round is on that list until a message that names it was handed over, so it is not forgotten when ntfy
 is down or the Worker is cut off. A message ntfy refused does not count toward these numbers. One that got no answer does,
-because the phone may have rung, and its rounds are named again after 10 minutes if nobody has touched them. Once the day's limit slows
+because the phone may have rung, and its rounds are named again after 10 minutes (an hour once the day is past 215) if
+nobody has touched them. If the database is slow, a round can be named twice, never zero times. Once the day's limit slows
 things down, every alert says so. The day's numbers keep a flood under ntfy.sh's 250 messages a day, which the homelab's
 own alerts share.
 
