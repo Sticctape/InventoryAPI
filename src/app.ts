@@ -41,6 +41,8 @@ app.use('*', async (c, next) => {
   await next();
   const res = withSecurityHeaders(c.res);
   if (res !== c.res) c.res = res;
+  // Only what a route marks as cacheable may be kept. The rest is the login token, who you are, refusals and errors.
+  if (!c.res.headers.has('Cache-Control') && c.req.method !== 'OPTIONS') c.header('Cache-Control', 'no-store');
 });
 
 app.use('*', async (c, next) => {
