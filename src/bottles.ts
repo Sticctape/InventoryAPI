@@ -256,13 +256,17 @@ export async function updateBottle(env: Env, id: string, version: number, input:
   const first = [];
   if (input.size_ml !== undefined) {
     // Correcting the size keeps the bottle as full as it looked. The pours taken from it shrink or grow along, or an undo
-    // would put back more than fits and make a spare that never existed. Both statements read the old size, so this one goes first.
+    // would put back more than fits and make a spare that never existed. One that comes to less than 1 ml is dropped for the same reason.
+    // These read the old size, so they go first.
     sets.push('level_ml = CAST(ROUND(level_ml * 1.0 * ? / size_ml) AS INTEGER)');
     args.push(input.size_ml);
-    first.push(env.DB.prepare(
-      `UPDATE stock_moves SET ml = MAX(1, CAST(ml * 1.0 * ? / b.size_ml AS INTEGER)) FROM bottles b
-       WHERE b.id = stock_moves.bottle_id AND b.id = ? AND b.version = ? AND b.size_ml <> ?`,
-    ).bind(input.size_ml, id, version, input.size_ml));
+    first.push(
+      env.DB.prepare('DELETE FROM stock_moves WHERE bottle_id = ? AND ml * 1.0 * ? < (SELECT size_ml FROM bottles WHERE id = ? AND version = ?)')
+        .bind(id, input.size_ml, id, version),
+      env.DB.prepare(
+        `UPDATE stock_moves SET ml = CAST(ml * 1.0 * ? / b.size_ml AS INTEGER) FROM bottles b
+         WHERE b.id = stock_moves.bottle_id AND b.id = ? AND b.version = ? AND b.size_ml <> ?`,
+      ).bind(input.size_ml, id, version, input.size_ml));
   }
   const res = await env.DB.batch([...first,
     env.DB.prepare(`UPDATE bottles SET ${[...sets, 'version = version + 1', 'updated_at = ?'].join(', ')} WHERE id = ? AND version = ?`)

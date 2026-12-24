@@ -292,6 +292,17 @@ describe('a recount wins', () => {
     expect(row(rye)).toEqual({ level_ml: 727, spares: 0 }); // one drink, one pour
   });
 
+  it('a size typed far too big and then corrected: taking the drinks back fills the bottle, and makes no spare', async () => {
+    const rye = bottle(RYE, 20000, { size: 20000 });
+    const ids = await order(menuItem, menuItem, menuItem);
+    for (const id of ids) await to(id, 'ready');
+    const { version } = (await api('GET', '/bottles', undefined, owner)).body.bottles.find((b: any) => b.id === rye);
+    expect((await api('PATCH', `/bottles/${rye}`, { version, size_ml: 375 }, owner)).status).toBe(200);
+    for (const id of ids) await to(id, 'making');
+    expect(row(rye).spares).toBe(0);
+    expect(row(rye).level_ml).toBeGreaterThanOrEqual(373); // three pours of less than 1 ml each
+  });
+
   it('"looks right" keeps the estimate and starts the count over; uncounted bottles have nothing to confirm', async () => {
     const [rye, fresh] = [bottle(RYE, 750), bottle(CAMPARI, null)];
     const [id] = await order(menuItem);
