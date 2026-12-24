@@ -113,6 +113,9 @@ function bottle(ingredient: number, level: number | null, spares = 0) {
     VALUES (?, 'Brand', ?, 'other', 750, ?, ?, ?, ?, 'x', ?, ?)`).run(id, id, level, spares, level === null ? null : at, ingredient, at, at);
   return id;
 }
+/** Another shelf than INGREDIENTS. */
+const fillShelf = (list: any[]) => env.CACHE.put('options:shelf', JSON.stringify({ at: Date.now(), list: buildShelf(list) }));
+const TWINS = [ing(7, 'Rye'), ing(8, 'Green Chartreuse'), ing(40, 'Del Maguey Vida Mezcal'), ing(41, 'Vida Del Maguey Mezcal'), ing(42, 'Citadelle Gin')];
 const level = (id: string) => (raw().prepare('SELECT level_ml FROM bottles WHERE id = ?').get(id) as any).level_ml;
 const to = (id: string, status: string) => api('POST', `/items/${id}/status`, { status, version: itemRow(id).version }, staff);
 
@@ -209,6 +212,17 @@ describe('ordering', () => {
     const item = (options: any) => ({ type: 'menu', cocktail_name: 'Paloma', options, custom: null, notes: '' });
     const less = { sweet: 'less', strength: null, base: null };
     expect(ntfyRoundMessage({ tab: { name: 'Mike', code: 'K7QD' }, items: [item(null), item(less), item(less)] } as any)).toBe('Mike #K7QD: Paloma, 2x Paloma (less sweet)');
+  });
+  it('takes every bottle it offers, however its name was typed into Bar Assistant', async () => {
+    const names = ['Plantaray  3 Star Rum', 'Adictivo\u00a0Tequila', 'Rhum Cle\u0301ment Agricole Rum', 'Smirnoff\u200b Vodka', ' Citadelle Gin ', `Very ${'long '.repeat(30)}Gin`];
+    for (const name of names) {
+      await fillShelf([ing(7, 'Rye'), ing(8, 'Green Chartreuse'), ing(30, name)]);
+      expect((await offered()).swaps, name).toEqual([name]);
+      const r = await order({ sweet: 'less', base: name });
+      expect(r.status, `${name}: ${r.text}`).toBe(201);
+      expect(r.body.round.items[0].options.base).toEqual({ name, from: 'Rye' });
+      await to(r.body.round.items[0].id, 'declined'); // at most 8 on the go
+    }
   });
   it('refuses the whole round when an option is not offered', async () => {
     recipe = drink([line(3, 'Citadelle Gin', 60), line(23, 'Dry vermouth', 10)]);

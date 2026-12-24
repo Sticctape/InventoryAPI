@@ -252,7 +252,8 @@ export function parseOptions(raw: any): DrinkOptions | null | string {
 function resolve(o: DrinkOptions, offer: Offer | null, bottles: Shelved[]): DrinkOptions | null {
   if (!offer || (o.sweet && !offer.less_sweet) || (o.strength && !offer[o.strength])) return null;
   if (!o.swap) return o;
-  const name = offer.swaps.find(s => s === o.swap!.name);
+  // parseOptions tidied the guest's name. The offer has it as Bar Assistant does, double spaces and all.
+  const name = offer.swaps.find(s => s === o.swap!.name || cleanText(s, BASE_NAME_MAX) === o.swap!.name);
   const bottle = name && bottles.find(b => b.name === name && b.in_stock && b.kind);
   return bottle ? { ...o, swap: { id: bottle.id, name: bottle.name, from: offer.base! } } : null;
 }
