@@ -3,7 +3,7 @@ import type { Context, Hono } from 'hono';
 import { ShelfWriteError, baIngredients, setInStock } from './ba-shelf';
 import { deleteBottlePhoto, storeBottlePhoto } from './bottle-photos';
 import {
-  type BottleInput, type BottleRow, type NewBottle, createBottle, deleteBottle, getBottle, ingredientName, openSpare, ownerShelf, ownerView,
+  type BottleInput, type BottleRow, type NewBottle, confirmLevel, createBottle, deleteBottle, getBottle, ingredientName, openSpare, ownerShelf, ownerView,
   parseBottleInput, publicShelf, setLevel, setPhoto, updateBottle,
 } from './bottles';
 import type { AppEnv } from './env';
@@ -84,13 +84,15 @@ export function registerBottleRoutes(app: Hono<AppEnv>) {
     return ok(c, { ok: true });
   });
 
-  // { level: 0-4 } or { open_spare: true }. Never touches Bar Assistant: the answer's `offer` says what to ask.
+  // { level: 0-4 }, { confirm: true } or { open_spare: true }. Never touches Bar Assistant: the answer's `offer` says what to ask.
   app.post('/bottles/:id/level', async c => {
     const b = await ownBottle(c);
     if (b instanceof Response) return b;
     const body = await jsonBody<any>(c);
     if (body?.open_spare === true) {
       if (!await openSpare(c.env, b.id)) return fail(c, 409, 'no_spare', 'There is no spare to open, or this bottle is not empty yet');
+    } else if (body?.confirm === true) {
+      if (!await confirmLevel(c.env, b.id)) return fail(c, 409, 'not_counted', 'Nobody has counted this bottle yet, so there is nothing to confirm');
     } else if (isLevel(body?.level)) {
       await setLevel(c.env, b.id, body.level);
     } else {

@@ -67,6 +67,12 @@ export async function verifyToken(token: string | null, env: Env): Promise<Sessi
   }
 }
 
+/** A 160-bit hex code for `text` that nobody can work out without our secret. Name the use in `text` ("song-art:..."). */
+export async function secretCode(text: string, env: Env): Promise<string> {
+  const mac = new Uint8Array(await crypto.subtle.sign('HMAC', await key(env.JWT_SECRET, 'sign'), enc.encode(text)));
+  return [...mac.subarray(0, 20)].map(b => b.toString(16).padStart(2, '0')).join('');
+}
+
 export function extractToken(req: Request): string | null {
   const staff = req.headers.get('X-Staff-Token');
   if (staff) return staff.trim();

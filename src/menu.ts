@@ -1,6 +1,7 @@
 // Tonight's menu from Bar Assistant, shared by GET /menu, round validation and receipts.
 import { baGet, barCocktail, barCocktailsByIds } from './ba';
 import type { Env, Role } from './env';
+import type { Offer } from './options';
 import { type PartyInfo, liveParty, partyMenu } from './parties';
 import { type Cocktail, fromBa, viewFor } from './views';
 
@@ -15,6 +16,7 @@ export interface MenuItem {
   price: unknown;
   cocktail: Cocktail | null;
   eighty_six?: boolean;
+  options?: Offer | null; // menuWithOptions (src/options.ts)
 }
 
 export interface Menu {

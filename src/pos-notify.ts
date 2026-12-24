@@ -3,12 +3,13 @@
 import { sendOwnerAlert } from './alerts';
 import type { Env } from './env';
 import { broadcast, vapidKeys } from './notify';
+import { optionsText } from './item-options';
 import type { BarState, CustomSpec, Item, ItemRow, Round } from './pos';
 import { parseCustom } from './pos';
 import { type PushTarget, sendPush } from './webpush';
 
 // queue.refresh carries no data: clients refetch (they treat any unknown event that way too).
-export type PosEventType = 'round.created' | 'item.updated' | 'round.updated' | 'bar.updated' | 'tab.updated' | 'queue.refresh';
+export type PosEventType = 'round.created' | 'item.updated' | 'round.updated' | 'bar.updated' | 'tab.updated' | 'queue.refresh' | 'stock.updated';
 
 export function posEvent(type: PosEventType, data: Record<string, unknown>) {
   return { type, ...data, at: new Date().toISOString() };
@@ -29,12 +30,12 @@ export function customSummary(c: CustomSpec | null): string {
   return parts.length ? `Custom (${parts.join(', ')})` : 'Custom';
 }
 
-// "Mike #K7QD: 2x Paloma, Custom (smoky, strong)"
+// "Mike #K7QD: 2x Paloma, Final Ward (less sweet, stronger), Custom (smoky, strong)"
 export function ntfyRoundMessage(round: Round): string {
   const counts = new Map<string, number>();
   const order: string[] = [];
   for (const i of round.items) {
-    const label = i.type === 'custom' ? customSummary(i.custom) : i.cocktail_name;
+    const label = i.type === 'custom' ? customSummary(i.custom) : i.options ? `${i.cocktail_name} (${optionsText(i.options)})` : i.cocktail_name;
     if (!counts.has(label)) order.push(label);
     counts.set(label, (counts.get(label) ?? 0) + 1);
   }

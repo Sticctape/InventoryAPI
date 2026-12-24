@@ -6,6 +6,7 @@ import { suggestIngredient } from './bottle-match';
 import { bottlePhotoPath } from './bottle-photos';
 import type { Env } from './env';
 import { newId } from './nights';
+import { poursSinceCount } from './stock';
 import { cleanOptional, cleanText } from './text';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -21,6 +22,7 @@ export const STYLE_MAX = 40;
 export const NOTES_MAX = 1000;
 export const MAX_SIZE_ML = 20_000;
 export const MAX_SPARES = 99;
+export const MAX_TARGET = 24;
 export const MAX_BOTTLES = 1000;
 
 export interface BottleRow {
@@ -43,6 +45,7 @@ export interface BottleRow {
   upc: string | null;
   notes: string | null;
   legacy_id: string | null;
+  target: number | null;
   version: number;
   created_at: string;
   updated_at: string;
@@ -52,7 +55,7 @@ export interface BottleRow {
 // Views
 // ---------------------------------------------------------------------------
 
-const byShelf = (a: { kind: string; brand: string; name: string }, b: { kind: string; brand: string; name: string }) =>
+export const byShelf = (a: { kind: string; brand: string; name: string }, b: { kind: string; brand: string; name: string }) =>
   KINDS.indexOf(a.kind as never) - KINDS.indexOf(b.kind as never)
   || a.brand.localeCompare(b.brand, 'en', { sensitivity: 'base' }) || a.name.localeCompare(b.name, 'en', { sensitivity: 'base' });
 
@@ -68,12 +71,23 @@ export async function publicShelf(env: Env) {
   return r.results.sort(byShelf).map(publicBottle);
 }
 
+/** "Campari" by "Campari" is one Campari. */
+export const bottleTitle = (b: Pick<BottleRow, 'brand' | 'name'>) =>
+  (b.name.toLowerCase().includes(b.brand.toLowerCase()) ? b.name : `${b.brand} ${b.name}`);
+
+/** Bottles on hand. The open one counts until it is down to a quarter; one nobody has counted is taken to be there. */
+export const onHand = (b: Pick<BottleRow, 'size_ml' | 'level_ml' | 'spares'>) =>
+  b.spares + (b.level_ml === null || b.level_ml > Math.ceil(b.size_ml / 4) ? 1 : 0);
+
+/** How many to buy to be back at the target. */
+export const shortBy = (b: Pick<BottleRow, 'size_ml' | 'level_ml' | 'spares' | 'target'>) => Math.max(0, (b.target ?? 0) - onHand(b));
+
 const finished = (b: Pick<BottleRow, 'level_ml' | 'spares'>) => b.level_ml === 0 && b.spares === 0;
 
 // `offer` is the change to Bar Assistant's stock worth asking the owner about: 'out' when this was the last
 // bottle of an ingredient it still lists, 'in' when there is a bottle of one it lists as out. A bottle that was
 // never counted says nothing about "in", but it does keep its ingredient from being called finished.
-function ownerBottle(b: BottleRow, all: BottleRow[], ba: BaIngredients | null) {
+function ownerBottle(b: BottleRow, all: BottleRow[], ba: BaIngredients | null, pours: Map<string, number>) {
   const link: BaIngredient | null = (b.ingredient_id !== null && ba?.list.find(i => i.id === b.ingredient_id)) || null;
   let offer: 'in' | 'out' | null = null;
   if (link && ba?.checked) {
@@ -84,24 +98,25 @@ function ownerBottle(b: BottleRow, all: BottleRow[], ba: BaIngredients | null) {
   return {
     id: b.id, ...publicBottle(b),
     size_ml: b.size_ml, level_ml: b.level_ml, spares: b.spares, counted_at: b.counted_at, listed: !!b.listed,
+    pours: pours.get(b.id) ?? 0, // since counted_at; above 0 the level is the countdown's estimate
     ingredient: b.ingredient_id === null ? null : {
       id: b.ingredient_id, name: link?.name ?? b.ingredient_name ?? '',
       in_stock: link && ba?.checked ? link.in_stock : null,
       missing: !!ba?.checked && !link, // deleted in Bar Assistant
     },
     suggestion: guess && { id: guess.id, name: guess.name },
-    offer,
+    offer, target: b.target,
     price_cents: b.price_cents, bought_on: b.bought_on, upc: b.upc, notes: b.notes,
     legacy_id: b.legacy_id, version: b.version, updated_at: b.updated_at,
   };
 }
 
-const allBottles = async (env: Env) => (await env.DB.prepare('SELECT * FROM bottles').all<BottleRow>()).results;
+export const allBottles = async (env: Env) => (await env.DB.prepare('SELECT * FROM bottles').all<BottleRow>()).results;
 
 export async function ownerShelf(env: Env) {
-  const [all, ba] = await Promise.all([allBottles(env), baIngredients(env)]);
+  const [all, ba, pours] = await Promise.all([allBottles(env), baIngredients(env), poursSinceCount(env)]);
   return {
-    bottles: [...all].sort(byShelf).map(b => ownerBottle(b, all, ba)),
+    bottles: [...all].sort(byShelf).map(b => ownerBottle(b, all, ba, pours)),
     stock_checked: !!ba?.checked,
     can_mark: !!env.BA_SHELF_TOKEN, // else the page links to Bar Assistant instead
     ba_url: env.BA_UI_URL ?? null,
@@ -109,9 +124,9 @@ export async function ownerShelf(env: Env) {
 }
 
 export async function ownerView(env: Env, id: string) {
-  const [all, ba] = await Promise.all([allBottles(env), baIngredients(env)]);
+  const [all, ba, pours] = await Promise.all([allBottles(env), baIngredients(env), poursSinceCount(env)]);
   const b = all.find(x => x.id === id);
-  return b ? ownerBottle(b, all, ba) : null;
+  return b ? ownerBottle(b, all, ba, pours) : null;
 }
 
 export const getBottle = (env: Env, id: string) =>
@@ -129,6 +144,7 @@ export interface BottleInput {
   abv?: number | null;
   size_ml?: number;
   spares?: number;
+  target?: number | null;
   listed?: boolean;
   ingredient_id?: number | null;
   price_cents?: number | null;
@@ -167,6 +183,10 @@ export function parseBottleInput(body: any): BottleInput | string {
   if (body.spares !== undefined) {
     if (!isWhole(body.spares, 0, MAX_SPARES)) return `Spares is a whole number up to ${MAX_SPARES}`;
     out.spares = body.spares;
+  }
+  if (body.target !== undefined) {
+    if (body.target !== null && !isWhole(body.target, 0, MAX_TARGET)) return `Keep on hand is a whole number up to ${MAX_TARGET}`;
+    out.target = body.target;
   }
   if (body.listed !== undefined) {
     if (typeof body.listed !== 'boolean') return 'listed must be true or false';
@@ -213,12 +233,12 @@ export async function createBottle(env: Env, input: NewBottle, ingredient: strin
   const at = new Date().toISOString();
   const r = await env.DB.prepare(
     `INSERT INTO bottles (id, brand, name, kind, style, abv, size_ml, level_ml, spares, counted_at, listed, ingredient_id, ingredient_name,
-       price_cents, bought_on, upc, notes, legacy_id, created_at, updated_at)
-     SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE (SELECT COUNT(*) FROM bottles) < ?`,
+       price_cents, bought_on, upc, notes, legacy_id, target, created_at, updated_at)
+     SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE (SELECT COUNT(*) FROM bottles) < ?`,
   ).bind(id, input.brand, input.name, input.kind, input.style ?? null, input.abv ?? null, input.size_ml,
     level === null ? null : Math.round(input.size_ml * level / 4), input.spares ?? 0, level === null ? null : at, input.listed === false ? 0 : 1,
     input.ingredient_id ?? null, ingredient, input.price_cents ?? null, input.bought_on ?? null, input.upc ?? null, input.notes ?? null,
-    legacyId, at, at, MAX_BOTTLES).run();
+    legacyId, input.target ?? null, at, at, MAX_BOTTLES).run();
   return (r.meta?.changes ?? 0) === 1 ? id : null;
 }
 
@@ -244,6 +264,13 @@ export async function setLevel(env: Env, id: string, quarters: number) {
   const at = new Date().toISOString();
   await env.DB.prepare('UPDATE bottles SET level_ml = CAST(ROUND(size_ml * ? / 4.0) AS INTEGER), counted_at = ?, updated_at = ? WHERE id = ?')
     .bind(quarters, at, at, id).run();
+}
+
+/** "Looks right": the owner checked the bottle and agrees with the countdown. False for one that was never counted. */
+export async function confirmLevel(env: Env, id: string): Promise<boolean> {
+  const at = new Date().toISOString();
+  const r = await env.DB.prepare('UPDATE bottles SET counted_at = ?, updated_at = ? WHERE id = ? AND level_ml IS NOT NULL').bind(at, at, id).run();
+  return (r.meta?.changes ?? 0) === 1;
 }
 
 /** Swaps an empty bottle for a spare. Only from empty, so a double tap can't open two. */

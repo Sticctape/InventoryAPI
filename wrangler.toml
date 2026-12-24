@@ -31,8 +31,13 @@ BA_DRAFT_BAR = "2"  # Bar Assistant bar that saved custom drinks go to (2 = Bar 
 #   BA_WRITE_TOKEN                              Bar Assistant PAT for "save custom drink to BA": cocktails.write +
 #                                               cocktails.read; its user must be admin/general member of BA_DRAFT_BAR
 
+# Optional (now playing):
+#   SPOTIFY_CLIENT_ID, SPOTIFY_CLIENT_SECRET    the owner's Spotify developer app; see README "Now playing"
 # Optional (bottles):
 #   BA_SHELF_TOKEN                              Bar Assistant token that may change bar 1's stock; see README "Bottles"
+
+# Optional (guest ratings):
+#   BA_RATINGS_TOKEN                            Bar Assistant PAT of the "Guests" member; see README "Guest ratings"
 
 [[d1_databases]]
 binding = "DB"
@@ -58,9 +63,10 @@ invocation_logs = false
 
 # Every 6 hours: copy new public photos into R2 and prune photos of cocktails no longer in the bar.
 # Every 5 minutes: POS jobs (auto-complete Ready drinks after 30 min, auto-close an idle bar night).
-# src/cron.ts dispatches on the cron string, so keep these two in sync with POS_CRON / PHOTO_CRON there.
+# Every night at 10:43 UTC: guests' thumbs go to Bar Assistant as ratings (src/ratings.ts).
+# src/cron.ts dispatches on the cron string, so keep these in sync with POS_CRON / PHOTO_CRON / RATINGS_CRON there.
 [triggers]
-crons = ["17 */6 * * *", "*/5 * * * *"]
+crons = ["17 */6 * * *", "*/5 * * * *", "43 10 * * *"]
 
 [[ratelimits]]
 name = "LOGIN_LIMITER"

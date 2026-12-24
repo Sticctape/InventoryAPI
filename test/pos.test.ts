@@ -361,7 +361,8 @@ describe('rounds', () => {
   it('enforces 1 open custom and 8 open items per tab (staff exempt from the cap)', async () => {
     await openBar();
     const { key } = await newTab(guest);
-    expect((await order(guest, key, [customItem(), customItem({ base: 'gin' })])).body.code).toBe('custom_limit');
+    const two = await order(guest, key, [customItem(), customItem({ base: 'gin' })]);
+    expect(two.body).toMatchObject({ code: 'custom_limit', error: 'You can have 1 custom request on the go at a time' }); // an import loop once made this "undefined"
     expect((await order(guest, key, [customItem()])).status).toBe(201);
     expect((await order(guest, key, [customItem()])).body.code).toBe('custom_limit');
     expect((await order(guest, key, Array(6).fill(menuItem()))).status).toBe(201);
@@ -549,7 +550,7 @@ describe('queue and bar', () => {
   it('serves the queue to staff, with or without ?v=2', async () => {
     await openBar();
     for (const path of ['/queue', '/queue?v=2']) {
-      expect(Object.keys((await json('GET', path, undefined, { token: staff })).body).sort()).toEqual(['bar', 'done', 'open']);
+      expect(Object.keys((await json('GET', path, undefined, { token: staff })).body).sort()).toEqual(['bar', 'done', 'low', 'open']);
     }
     // A signed-in guest is 403 (not a dead login); no login is 401.
     expect((await json('GET', '/queue?v=2', undefined, { token: guest })).body).toMatchObject({ code: 'forbidden' });

@@ -167,6 +167,12 @@ await check('Drink of the week: public answer without specs, schedule is owner o
   expect(list.status === 401, `schedule returned ${list.status} without a login`);
   return r.json.featured ? r.json.featured.cocktail.name : 'nothing running';
 });
+await check('Now playing: nothing about it without a login', async () => {
+  const { json } = await call('/bar');
+  expect(json && !('now_playing' in json), '/bar has a now_playing field');
+  const r = await call('/spotify');
+  expect(r.status === 401, `/spotify returned ${r.status} without a login`);
+});
 await check('Bottle shelf: no prices, levels or notes, bottle list is owner only', async () => {
   const shelf = await call('/shelf');
   expect(shelf.status === 200 && Array.isArray(shelf.json?.bottles), `shelf returned ${shelf.status}`);
@@ -182,6 +188,11 @@ await check('Bottle shelf: no prices, levels or notes, bottle list is owner only
     await res.arrayBuffer();
   }
   return `${shelf.json.bottles.length} bottles, ${withPhoto.length} with a photo`;
+});
+await check('Shopping list: owner only', async () => {
+  const r = await call('/shopping');
+  expect(r.status === 401, `status ${r.status} without a login`);
+  return '401';
 });
 await check('Bad password is refused', async () => {
   const r = await call('/login', { method: 'POST', body: { password: 'definitely-not-the-password' } });

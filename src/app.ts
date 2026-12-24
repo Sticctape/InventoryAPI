@@ -15,7 +15,11 @@ import { TAB_PUSH_TTL_S, MAX_PUSH_PER_TAB, fail, queueV2, registerPosRoutes, tab
 import { registerCreatorRoutes } from './creator';
 import { registerFeaturedRoutes } from './featured';
 import { registerBottleRoutes } from './bottle-routes';
+import { registerOptionRoutes } from './option-routes';
+import { menuWithOptions } from './options';
 import { registerPartyRoutes } from './party-routes';
+import { registerShoppingRoutes } from './shopping';
+import { nowPlaying, registerSpotifyRoutes } from './spotify';
 import { registerUnlockRoutes } from './unlocks';
 import { withSecurityHeaders } from './security';
 import { canSeeSpecs, fromBa, viewFor } from './views';
@@ -103,12 +107,13 @@ app.get('/bar', async c => {
     subtitle: b.subtitle ?? null,
     description: b.description ?? null,
     ...state, // open, opened_at, night_id, paused, pause_message, eighty_six, party
+    ...await nowPlaying(c, state.open), // signed-in only
   });
 });
 
 // Each cocktail carries `eighty_six` (out tonight). 86'd drinks stay listed so the UI can grey them out.
 app.get('/menu', async c => {
-  const [data, bar] = await Promise.all([menu(c.env, role(c)), barState(c.env)]);
+  const [data, bar] = await Promise.all([menuWithOptions(c.env, role(c)), barState(c.env)]);
   cacheFor(c, 15);
   return c.json(markEightySix(data, bar.eighty_six));
 });
@@ -358,5 +363,8 @@ registerFeaturedRoutes(app);
 registerPartyRoutes(app);
 registerBottleRoutes(app);
 registerUnlockRoutes(app);
+registerShoppingRoutes(app);
+registerOptionRoutes(app);
+registerSpotifyRoutes(app);
 
 app.notFound(c => c.json({ error: 'Not found' }, 404));

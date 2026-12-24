@@ -37,6 +37,7 @@ Bump `<ROLE>_TOKEN_VERSION` to sign out everyone with that role.
 | GET | `/cocktails` | public | `q`, `ingredient`, `tag`/`glass`/`method`/`collection` (numeric ids), `in_stock`, `sort`, `page`; 24 per page |
 | GET | `/cocktails/:slug` | public | filtered by role; spec roles also get `dilution_percentage` from the BA method (batch calculator) |
 | GET | `/featured` | public | the drink of the week, or null; see "Drink of the week" |
+| GET | `/song-art/:code` | whoever has the code (signed-in people get it) | cover of the song playing now; see "Now playing" |
 | POST | `/bar/open`, `/bar/close` | staff, owner | ordering only works while open |
 | POST | `/queue/ticket` | staff, owner | `{ ticket, expires_in: 30 }`: one-time ticket for `/queue/ws` |
 | GET | `/queue/ws?ticket=` | ticket holder | WebSocket upgrade; see "Realtime queue" |
@@ -79,7 +80,8 @@ All POS responses are `Cache-Control: no-store`; errors are `{ error, code, ... 
 | DELETE | `/items/:id` | [tab] | cancel own item while `received`/`needs_reply`, else 409 `in_progress` |
 | POST | `/items/:id/reply` | [tab] | answer the bartender's question (`needs_reply` -> `received`) |
 | POST | `/items/:id/rating` | [tab] | `{ rating: -1\|0\|1 }` on a completed item |
-| GET | `/queue` | staff | `{ bar, open, done }` (the site still adds `?v=2`, which is ignored) |
+| GET | `/queue` | staff | `{ bar, open, done, low }`; `low` is under "Stock countdown" (the site still adds `?v=2`, which is ignored) |
+| GET, POST | `/options` | owner | switch drink options on and off; see "Drink options" |
 | POST | `/items/:id/status` | staff | `{ status, version, reason? }`; enforced transitions, 409 `stale` / `bad_transition` |
 | POST | `/items/:id/ask` | staff | `{ message, version }` question on a custom item |
 | POST | `/items/:id/made` | staff | `{ slug?, name?, version? }` what was actually made; one of slug/name required (400); 409 `bad_transition` on cancelled/declined, 409 `stale` on a version mismatch |
@@ -95,7 +97,7 @@ every refusal below re-checks the key first, so a parallel retry gets the round 
 count against the rate limits);
 bar open (409 `closed`); not paused (409 `paused`); `ORDER_LIMITER` per tab and `ORDER_IP_LIMITER` per IP (429
 `rate_limited`); every menu slug on tonight's menu and not 86'd (409 `unavailable` with `items`/`names`, whole round
-rejected); at most 1 open custom per tab (409 `custom_limit`); at most 8 open items per tab, staff/owner exempt (429
+rejected); every drink option still offered (409 `option_unavailable`, same extras); at most 1 open custom per tab (409 `custom_limit`); at most 8 open items per tab, staff/owner exempt (429
 `too_many_open`). The insert itself re-checks open/paused/86/limits in SQL, so a race between the checks and the write
 cannot slip through. Customs never need Bar Assistant, so they work while the homelab is down.
 
@@ -111,7 +113,7 @@ open/pause/86 action in the last 4 h is closed and its leftovers cancelled
 
 **Realtime events** on the QueueHub socket (in addition to `bar.opened`, `bar.closed`):
 `round.created {round}`, `item.updated {item, round_id}`, `round.updated {round}`, `bar.updated {bar}`,
-`tab.updated {tab_id}` (rename/ban/merge/delete). Unknown types mean "refetch".
+`tab.updated {tab_id}` (rename/ban/merge/delete), `stock.updated {low}`. Unknown types mean "refetch".
 
 **ntfy:** one message per round, e.g. `Mike #K7QD: 2x Paloma, Custom (smoky, strong)` plus `avoid:` and `note:`
 lines. Rounds with a custom request get `Priority: high` and the `sparkles` tag; others `default`.
@@ -124,6 +126,29 @@ status_reason, cocktail_name, made_name, custom } }`, `Topic` = item id.
 
 Responses with specs are `private, no-store`; public ones are cacheable. If Bar Assistant is down,
 `/menu`, `/bar` and the first page of `/cocktails` fall back to the last good copy in KV.
+
+### Drink options
+
+A guest can ask for a menu drink less sweet, stronger or lighter, or with another base spirit (`src/options.ts`, migration 0009).
+
+- **Offered:** every drink in `GET /menu` and `GET /parties/:slug/menu` has `options: { less_sweet, lighter, stronger, base, swaps: string[] }`, or null when
+  nothing can be changed. Names only. `base` is the recipe's largest pour of a base spirit. `swaps` are the other kinds of
+  spirit in stock in Bar Assistant, without the ones whose bottles are all counted as finished: at most 2 of a kind,
+  10 in total, and nothing overproof, flavored or kept back for sipping (`KEPT_BACK`).
+- **Alcohol-free drinks** (no spirit, liqueur or wine, or tagged as a mocktail) never offer strength or a base. Less sweet
+  needs something sweet in the recipe.
+- **Ordering:** a menu item in `POST /rounds` takes `options: { sweet?: 'less', strength?: 'lighter'|'stronger', base?: <name from swaps> }`.
+  It is checked against what is offered at that moment. Not offered: 409 `option_unavailable` with `items` and `names`, and the
+  whole round is refused. Leaving `options` out works as before.
+- **Items** carry `options: { sweet, strength, base: { name, from } | null } | null`, and ntfy says
+  `Final Ward (less sweet, Vida Mezcal instead of Rye)`.
+- **Stock:** a swapped base comes out of the bottle linked to that ingredient, never out of the one it replaced. Stronger, lighter
+  and less sweet count as the recipe is written, because nobody measures those.
+- **Owner:** `GET /options` lists tonight's menu with its switches. `POST /options { cocktail_id, on }` switches one drink;
+  `cocktail_id: "*"` switches the whole menu, which is the quickest way out if options get in the way on a busy night.
+- The shelf is read from Bar Assistant at most every 5 minutes and kept in KV. Trouble there only hides swaps, never the menu.
+
+Deploy order: migration 0009, then the Worker, then the site. Going back to the Worker before it is safe: it ignores the column.
 
 ## Cocktail photos
 
@@ -348,10 +373,10 @@ is, unopened spares and a photo. Bar Assistant still decides which ingredients a
 | GET | `/bottle-photos/<id>-<version>` | public | from R2 (`bottles/` in `streeter-photos`); a new photo gets a new URL |
 | GET | `/bottles` | owner | `{ bottles, stock_checked, can_mark, ba_url }` |
 | GET | `/bottles/ingredients` | owner | what a bottle can link to: `{ ingredients: [{ id, name }] }` |
-| POST | `/bottles` | owner | `{ brand, name, kind, size_ml, level?, style?, abv?, spares?, listed?, ingredient_id?, price_cents?, bought_on?, upc?, notes? }` -> 201 `{ bottle }` |
+| POST | `/bottles` | owner | `{ brand, name, kind, size_ml, level?, style?, abv?, spares?, listed?, ingredient_id?, price_cents?, bought_on?, upc?, notes?, target? }` -> 201 `{ bottle }` |
 | PATCH | `/bottles/:id` | owner | `{ version, ...fields }`; 409 `stale`. Correcting the size keeps the fill |
 | DELETE | `/bottles/:id` | owner | takes its photo along |
-| POST | `/bottles/:id/level` | owner | `{ level }` in quarters 0-4, or `{ open_spare: true }` on an empty bottle (409 `no_spare`) |
+| POST | `/bottles/:id/level` | owner | `{ level }` in quarters 0-4, `{ confirm: true }` when the countdown's level looks right (409 `not_counted`), or `{ open_spare: true }` on an empty bottle (409 `no_spare`) |
 | POST | `/bottles/:id/stock` | owner | `{ in_stock }`: changes the linked ingredient in Bar Assistant |
 | POST, DELETE | `/bottles/:id/photo` | owner | the body is the image (JPEG, PNG, WebP, GIF or AVIF by its bytes, up to 5 MB) |
 
@@ -367,6 +392,26 @@ is, unopened spares and a photo. Bar Assistant still decides which ingredients a
 Deploy: `npx wrangler d1 migrations apply streeter-api --remote` (0006 only adds a table) before `npm run deploy`. Then bring
 the old catalog over with `node scripts/import-bottles.mjs`, which is a dry run until you add `--write`. It uses wrangler's
 login and leaves levels and links for the owner to set.
+
+### Stock countdown
+
+A drink marked Ready takes its recipe's amounts from the bottles it pours from (`src/stock.ts`, migration 0008). Going back
+to Making or New returns them. Picked up, reopened, declined or cancelled after Ready change nothing: the drink was made.
+
+- **Which bottle:** one linked to the recipe's ingredient, else to a listed substitute, else to something more specific that
+  is in stock (unless the line is exact). With several, the emptiest that still covers the pour. A dry bottle opens its spare.
+- **Skipped:** dashes, drops, garnishes, optional lines, ingredients without a counted bottle, and custom drinks until "What I
+  made" names a recipe.
+- **Once per drink:** `stock_moves` holds what each drink took and `items.poured` the recipe it was counted for. Every write is
+  one transaction guarded by the drink's version, so double taps and retries can't pour twice.
+- **Never in the way:** it runs after the status change was answered. If Bar Assistant is down and there is no copy of the
+  recipe, or the bar was closed with "complete", the 5-minute cron counts the drink later (up to a day, 3 per run).
+- **A person wins:** setting or confirming a level starts over from there. Drinks poured before that no longer touch the bottle.
+- `pours` on an owner's bottle is how many drinks came out since it was last counted. `low` on the staff queue lists what was
+  poured tonight and is down to 60 ml or less over all its bottles: `[{ name, empty }]`. Guests never get either.
+
+Deploy: apply migration 0008 (a new table and one nullable column on `items`) before the Worker. Rolling back only the Worker
+is safe, the old code ignores both.
 
 ## Best next bottle
 
@@ -390,6 +435,80 @@ Which bottle adds the most cocktails, for the site's `/next-bottle/`. Two lists 
 - `groceries=1` counts a drink that also needs juice, dairy or herbs, and lists those in `pick_up`.
 
 Deploy: migration 0013 first (it only adds a table; `/unlocks` reads it), then `npm run deploy`, then the site.
+
+## Shopping list
+
+What to buy for the bar, for the site's `/shopping/`. Owner only, and it never needs Bar Assistant. Data: `bottles.target`,
+`shopping_items` and `shopping_bought` (migration 0007).
+
+| Method | Path | Notes |
+| --- | --- | --- |
+| GET | `/shopping` | `{ lines, bought, bottles }`: the list in store order, the last day's purchases, and every bottle's `have` and `target` |
+| POST | `/shopping` | `{ label, qty?, section?, note?, ingredient_id? }` -> the list plus `{ line, already }`. The same thing is only added once |
+| PATCH | `/shopping/:line` | `{ qty?, note?, label?, section? }`; a bottle keeps its own name and section |
+| DELETE | `/shopping/:line` | takes it off. A bottle below its target stays off for a week |
+| POST | `/shopping/targets` | `{ ids, target }`: how many of these bottles to keep on hand (0-24, null = don't watch) |
+| POST | `/shopping/bought` | `{ op, line, qty? }`. `op` is a random id from the phone, resent with every retry, so one tap counts once |
+| DELETE | `/shopping/bought/:op` | undo. 409 `edited` when the new bottle was filled in since |
+
+- **Low bottles are never stored**, they are worked out on every read (`shortBy` in `src/bottles.ts`): below target means on
+  the list, once, until the shelf is back up. The open bottle counts until it is down to a quarter; an uncounted one counts.
+- **Bought** adds unopened spares, or a full open bottle when nothing was left. A spirit, liqueur, wine or bitters without a
+  record becomes a new 750 ml bottle, off the public shelf until its details are filled in. Groceries just leave the list.
+- Every write answers with the whole list.
+
+Deploy: `npx wrangler d1 migrations apply streeter-api --remote` (0007 adds a column and two tables) before `npm run deploy`,
+then the site.
+
+## Guest ratings
+
+Once a night (10:43 UTC, `src/ratings.ts`) guests' thumbs go to Bar Assistant as the rating of one member, "Guests". Bar
+Assistant keeps one rating per member per drink, so the owner's own ratings are never touched. The site's "Top rated" sort
+uses Bar Assistant's average, so guests count there as one member. No endpoint shows votes or ratings.
+
+- **Votes:** one per guest per drink, the thumb on the last one they rated. A drink ordered "for" someone counts as that
+  person's vote. The drink that was really made gets the vote. Banned tabs don't count.
+- **Rating:** from 3 votes on, the share of thumbs up maps to 1 to 5 in half steps. All up is 5, half is 3, none is 1. If
+  thumbs are taken back and fewer than 3 are left, the rating is removed.
+- **No sync log:** each run compares with what the member has in Bar Assistant now and writes only the differences (at most
+  30 a night). A failed night, or a restored Bar Assistant, fixes itself on the next run.
+- A drink deleted or renamed in Bar Assistant gets a new slug or none, so its old votes no longer count.
+
+Setup: in Bar Assistant, make a user "Guests" a member of bar 1 with the role **Guest**, which can rate but not add or change
+recipes. Create a token for it with `cocktails.read` and `cocktails.write` (the ability Bar Assistant asks for to rate), then
+`npx wrangler secret put BA_RATINGS_TOKEN`. Until then the job does nothing. To stop, delete the secret.
+
+## Now playing
+
+`GET /bar` carries `now_playing`: `{ title, artists, album, art, url }`, the song on the owner's Spotify while the bar is
+open, or null (closed, paused, an ad, a podcast, a local file, not connected). Only signed-in people get it, any role; for
+everyone else the field isn't there. The site shows it on `/menu/` and `/queue/`;
+the owner connects Spotify on `/now-playing/`. Code: `src/spotify.ts`; state: the one row in D1 `spotify` (migration 0014).
+
+- `/bar` never waits for Spotify. It sends the last answer and refreshes it afterwards. All requests together ask Spotify
+  at most every 15 seconds, and only while the bar is open. If Spotify is down the song stays up until it should be over.
+- Guests' phones never talk to Spotify: the cover comes through `/song-art/`, which only serves the song playing now. An
+  `<img>` can't send a login, so the address holds a code made with `JWT_SECRET` instead of Spotify's public image id.
+  Nobody signed out can guess it, or test whether a song they have in mind is playing.
+- The only permission is `user-read-currently-playing`. Playlists, devices and account details are never read or stored.
+- Spotify ends every approval after 180 days. The owner page shows the date; pressing Renew there starts a new 180 days.
+- Spotify's terms: show their logo and link the song to Spotify. Keep both if you change how it looks.
+
+| Method | Path | Who | Notes |
+| --- | --- | --- | --- |
+| GET | `/spotify` | owner | `{ configured, connected, ends_at, problem, song, redirect_uri }`; works while the bar is closed. `problem`: `expired`, `bad_client`, `refused` |
+| POST | `/spotify/start` | owner | `{ url }`: Spotify's approval page |
+| POST | `/spotify/connect` | owner | `{ code, state }` from Spotify's redirect; 400 `stale` when the state was used or is over 10 minutes old |
+| DELETE | `/spotify` | owner | disconnects and deletes everything stored |
+
+Set up once:
+
+1. In the [Spotify dashboard](https://developer.spotify.com/dashboard) (needs Premium), create an app with the redirect URI
+   `https://streeter.cc/now-playing/` (the first entry of `ALLOWED_ORIGINS` plus `/now-playing/`, exactly).
+2. `npx wrangler secret put SPOTIFY_CLIENT_ID` and `npx wrangler secret put SPOTIFY_CLIENT_SECRET`.
+3. Open `/now-playing/` as the owner and press Connect.
+
+Deploy: apply migration 0014 (it only adds a table) before `npm run deploy`, then the site.
 
 ## Setup (first time)
 

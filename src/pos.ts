@@ -4,6 +4,7 @@
 // D1 batch (one transaction), with its audit row inserted under the same condition first. Whoever
 // writes second changes nothing and is told so (stale / in_progress), so concurrent taps are safe.
 import type { Env, Role } from './env';
+import { type DrinkOptions, type OptionsView, optionsView, parseStored } from './item-options';
 import { newId } from './nights';
 import { type PartyInfo, livePartyInfo } from './parties';
 import { PIN_IP_WINDOW_MS, PIN_LOCK_WINDOW_MS, type TabRow, drinksTonight } from './tabs';
@@ -93,6 +94,8 @@ export interface ItemRow {
   status_at: string;
   ready_at: string | null;
   completed_at: string | null;
+  poured: string | null; // what the bottles were counted down for (src/stock.ts); never sent to anyone
+  options: string | null; // DrinkOptions as JSON (src/options.ts)
 }
 
 export interface CustomSpec {
@@ -114,6 +117,7 @@ export interface Item {
   cocktail_slug: string | null;
   cocktail_name: string;
   custom: CustomSpec | null;
+  options: OptionsView;
   made_slug: string | null;
   made_name: string | null;
   for_name: string | null;
@@ -275,6 +279,7 @@ export function serializeItem(r: ItemRow, messages: ItemMessage[] = []): Item {
     cocktail_slug: r.cocktail_slug,
     cocktail_name: r.cocktail_name,
     custom: parseCustom(r.custom),
+    options: optionsView(parseStored(r.options)),
     made_slug: r.made_slug,
     made_name: r.made_name,
     for_name: r.for_name,
@@ -378,6 +383,7 @@ export interface NewItem {
   cocktail_slug: string | null;
   cocktail_name: string;
   custom: CustomSpec | null;
+  options: DrinkOptions | null;
   for_name: string | null;
   notes: string;
 }
@@ -425,11 +431,11 @@ export async function createRound(env: Env, o: {
   o.items.forEach((item, position) => {
     const itemId = newId();
     stmts.push(env.DB.prepare(
-      `INSERT INTO items (id, round_id, night_id, tab_id, position, type, cocktail_slug, cocktail_name, custom,
+      `INSERT INTO items (id, round_id, night_id, tab_id, position, type, cocktail_slug, cocktail_name, custom, options,
          for_name, notes, status, version, created_at, updated_at, status_at)
-       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'received', 1, ?, ?, ? WHERE EXISTS (SELECT 1 FROM rounds WHERE id = ?)`,
+       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'received', 1, ?, ?, ? WHERE EXISTS (SELECT 1 FROM rounds WHERE id = ?)`,
     ).bind(itemId, id, o.night.id, o.tab.id, position, item.type, item.cocktail_slug, item.cocktail_name,
-      item.custom ? JSON.stringify(item.custom) : null, item.for_name, item.notes, at, at, at, id));
+      item.custom ? JSON.stringify(item.custom) : null, item.options ? JSON.stringify(item.options) : null, item.for_name, item.notes, at, at, at, id));
     stmts.push(env.DB.prepare(
       `INSERT INTO item_events (item_id, from_status, to_status, by_role, reason, at)
        SELECT ?, NULL, 'received', ?, NULL, ? WHERE EXISTS (SELECT 1 FROM rounds WHERE id = ?)`,
