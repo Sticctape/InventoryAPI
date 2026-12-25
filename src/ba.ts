@@ -3,9 +3,10 @@ import type { Env } from './env';
 const EDGE_TTL = 120;              // seconds a BA response is reused at the edge
 const SNAPSHOT_TTL = 7 * 24 * 3600; // last-good copy kept in KV for outages
 const SNAPSHOT_EVERY = 30 * 60;    // write the KV copy at most this often per path
-// A homelab that hangs must not hold up a guest who can have the saved copy. Without a copy to fall back on, a slow answer beats
-// none: those reads get nearly the 15 s the site itself waits.
+// A homelab that hangs must not hold up a guest who can have the saved copy. The library has none for a search or a recipe page,
+// and there a slow answer beats none: those requests get nearly the 15 s the site itself waits, for all their reads together.
 export const BA_TIMING = { timeoutMs: 6000, noCopyMs: 14_000 };
+export const patient = () => AbortSignal.timeout(BA_TIMING.noCopyMs);
 const HANGING_MS = 30_000;         // after a time-out, saved copies are used right away for this long
 let hangingUntil = 0;              // per Worker instance: a cache entry would cost every read one more call
 export const forgetHanging = () => { hangingUntil = 0; }; // for tests
@@ -43,7 +44,7 @@ async function spare<T>(work: () => Promise<T>): Promise<T | undefined> {
  * `snapshot` paths are also stored in KV so the site keeps working through outages.
  * Outside calls: up to 5 with `snapshot` (PAGE_CALLS in unlocks.ts), 3 without, 1 with `edge: false`, 1 for an edge copy.
  */
-export async function baGet<T = unknown>(env: Env, path: string, opts: { snapshot?: boolean; edge?: false } = {}): Promise<T> {
+export async function baGet<T = unknown>(env: Env, path: string, opts: { snapshot?: boolean; edge?: false; signal?: AbortSignal } = {}): Promise<T> {
   const url = `${env.BA_URL.replace(/\/$/, '')}/api${path}`;
   const cacheKey = new Request(`https://ba-cache.internal${path}`);
   const cache = opts.edge === false ? null : edgeCache();
@@ -59,7 +60,7 @@ export async function baGet<T = unknown>(env: Env, path: string, opts: { snapsho
   let resp: Response | null = null;
   let body = '';
   try {
-    resp = await fetch(url, { headers: baHeaders(env), signal: AbortSignal.timeout(opts.snapshot ? BA_TIMING.timeoutMs : BA_TIMING.noCopyMs) });
+    resp = await fetch(url, { headers: baHeaders(env), signal: opts.signal ?? AbortSignal.timeout(BA_TIMING.timeoutMs) });
     if (resp.ok) body = await resp.text();
   } catch (err) {
     resp = null;
@@ -99,7 +100,7 @@ export const COCKTAIL_INCLUDES = 'ingredients.ingredient,images,tags,glass,metho
  * the Bar-Assistant-Bar-Id bar; its detail route is not). Ids that are not in the bar are simply absent.
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-export async function barCocktailsByIds(env: Env, ids: string[], opts: { snapshot?: boolean } = {}): Promise<Map<string, any>> {
+export async function barCocktailsByIds(env: Env, ids: string[], opts: { snapshot?: boolean; signal?: AbortSignal } = {}): Promise<Map<string, any>> {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const out = new Map<string, any>();
   const clean = [...new Set(ids.filter(id => /^\d{1,10}$/.test(id)))].sort((a, b) => Number(a) - Number(b));
@@ -121,15 +122,15 @@ export async function barCocktailsByIds(env: Env, ids: string[], opts: { snapsho
  * then confirmed against the bar-scoped list.
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-export async function barCocktail(env: Env, idOrSlug: string): Promise<any> {
+export async function barCocktail(env: Env, idOrSlug: string, signal?: AbortSignal): Promise<any> {
   let id = idOrSlug;
   if (!/^\d{1,10}$/.test(idOrSlug)) {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const r = await baGet<any>(env, `/cocktails/${encodeURIComponent(idOrSlug)}?include=images`);
+    const r = await baGet<any>(env, `/cocktails/${encodeURIComponent(idOrSlug)}?include=images`, { signal });
     id = String((r.data ?? r)?.id ?? '');
     if (!/^\d{1,10}$/.test(id)) throw new BarAssistantError(404, 'Not found');
   }
-  const c = (await barCocktailsByIds(env, [id])).get(id);
+  const c = (await barCocktailsByIds(env, [id], { signal })).get(id);
   if (!c) throw new BarAssistantError(404, 'Not found');
   return c;
 }

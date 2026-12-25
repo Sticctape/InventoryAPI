@@ -104,6 +104,17 @@ describe('Bar Assistant hangs', () => {
     expect((await call('GET', '/cocktails?q=ward', undefined, frd)).status).toBe(200);
   });
 
+  it('does not hold up the save of a party that has its drinks already', async () => {
+    const own = await login('own');
+    const sections = [{ name: 'Toast', items: [{ slug: 'final-ward-1' }] }];
+    const { party } = await (await call('POST', '/parties', { name: 'NYE', sections }, own)).json() as any;
+    Object.assign(BA_TIMING, { timeoutMs: 20, noCopyMs: 2000 });
+    hang = true;
+    const t = Date.now();
+    expect((await call('PATCH', `/parties/${party.id}`, { version: party.version, tagline: 'Midnight', sections }, own)).status).toBe(200);
+    expect(Date.now() - t).toBeLessThan(1000);
+  });
+
   it('a search that works does not send guests back to waiting for a menu that hangs', async () => {
     const frd = await login('frd');
     await call('GET', '/menu');
