@@ -7,7 +7,8 @@ export function creatorConfigured(env: Env) {
 }
 
 export class CreatorError extends Error {
-  constructor(public status: number, public detail: string) { super(detail); }
+  /** `answered` false: the connection failed or timed out, so the service may still have done what was asked. */
+  constructor(public status: number, public detail: string, public answered = true) { super(detail); }
 }
 
 /** Call the creator service. Errors come back as CreatorError with the service's own status. */
@@ -19,16 +20,17 @@ export async function creatorFetch<T = any>(env: Env, path: string, init: { meth
   }
   if (init.body !== undefined) headers['Content-Type'] = 'application/json';
   let resp: Response;
+  let text: string;
   try {
     resp = await fetch(`${(env.CREATOR_URL ?? '').replace(/\/$/, '')}${path}`, {
       method: init.method ?? 'GET', headers, body: init.body === undefined ? undefined : JSON.stringify(init.body),
       redirect: 'manual',                            // an Access login redirect means our service token is wrong
       signal: init.timeoutMs ? AbortSignal.timeout(init.timeoutMs) : undefined,
     });
+    text = await resp.text();
   } catch {
-    throw new CreatorError(503, 'The cocktail creator is offline right now');
+    throw new CreatorError(503, 'The cocktail creator is offline right now', false);
   }
-  const text = await resp.text();
   let body: any = null;
   try { body = text ? JSON.parse(text) : null; } catch { body = null; }
   if (!resp.ok) {

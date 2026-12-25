@@ -9,7 +9,8 @@ export const TAB_CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; // no 0 O 1 
 export const TAB_NAME_MAX = 40;
 export const PIN_ITERATIONS = 20_000;
 export const LEGACY_PIN_ITERATIONS = 100_000;
-export const PIN_LOCK_FAILURES = 5;
+export const PIN_LOCK_FAILURES = 5;                // wrong tries one guesser gets per tab code per hour
+export const PIN_CODE_LOCK_FAILURES = 10;          // wrong tries per tab code per hour from everyone together
 export const PIN_LOCK_WINDOW_MS = 3600_000;
 export const PIN_IP_FAILURES = 100;              // failed recoveries per client IP (IPv6: per /64), across all tab codes.
                                                  // A whole party shares one home IPv4, so keep this generous.
@@ -71,7 +72,7 @@ const hex = (bytes: Uint8Array) => Array.from(bytes, b => b.toString(16).padStar
 const unhex = (s: string) => Uint8Array.from(s.match(/../g) ?? [], h => Number.parseInt(h, 16));
 
 // Stored as "pbkdf2$<iterations>$<hex>" so the cost can change without breaking stored hashes. A
-// 4-digit PIN's real protection is the lockout (5 wrong per code per hour), not hash cost, and Workers
+// 4-digit PIN's real protection is the lockouts in recoverTab(), not hash cost, and Workers
 // CPU time is limited, so 20k iterations. A bare 64-char hex hash is the earlier 100k format.
 export async function pinHash(pin: string, saltHex: string, iterations = PIN_ITERATIONS): Promise<string> {
   const key = await crypto.subtle.importKey('raw', enc.encode(pin), 'PBKDF2', false, ['deriveBits']);
@@ -212,12 +213,23 @@ export async function updateTab(env: Env, id: string, patch: { name?: string; pi
 
 export type RecoverResult =
   | { ok: true; tab: TabRow }
-  | { ok: false; reason: 'locked' | 'ip_locked' | 'bad_pin' };
+  | { ok: false; reason: 'locked' | 'code_locked' | 'ip_locked' | 'bad_pin' };
 
-// PIN recovery with a lockout of PIN_LOCK_FAILURES failures per code per hour, and of PIN_IP_FAILURES
-// failures per client IP per day across all codes (so one client cannot walk through many tabs). The
-// attempt is recorded before the PIN is checked (and removed on success), so parallel guesses cannot
-// get past either limit. A success clears the code's failures but only this attempt of the IP's.
+// The per-code ceiling: PIN_CODE_LOCK_FAILURES unless the var of that name says otherwise. "off" (or 5)
+// brings back the earlier rule: 5 wrong tries from anyone lock the tab's PIN for everyone.
+export function codeLockFailures(env: Env): number {
+  const v = (env.PIN_CODE_LOCK_FAILURES ?? '').trim().toLowerCase();
+  if (v === 'off') return PIN_LOCK_FAILURES;
+  const n = Number(v);
+  return Number.isInteger(n) && n >= PIN_LOCK_FAILURES && n <= 1000 ? n : PIN_CODE_LOCK_FAILURES;
+}
+
+// Who is guessing: a short hash of the login's id, so one guest's wrong tries are counted apart from
+// everyone else's. A new login is a new guesser, which is why the per-code ceiling below still exists.
+export async function guesser(jti: string): Promise<string> {
+  return (await sha256Hex(`pin-guesser:${jti}`)).slice(0, 32);
+}
+
 // IPv6 clients can rotate addresses within their /64, so the per-IP cap counts the /64 prefix.
 export function ipBucket(ip: string): string {
   if (!ip.includes(':')) return ip;
@@ -228,27 +240,42 @@ export function ipBucket(ip: string): string {
   return `${full.slice(0, 4).map(g => g.replace(/^0+(?=.)/, '')).join(':')}::/64`;
 }
 
-export async function recoverTab(env: Env, code: string, pin: string, rawIp: string): Promise<RecoverResult> {
+// PIN recovery, with three limits on wrong tries:
+//   - per guesser and tab code: PIN_LOCK_FAILURES an hour. Only that guesser is locked, so someone who
+//     keeps typing wrong PINs against a code (their own typo, or on purpose) cannot lock its owner out.
+//   - per tab code, everyone together: codeLockFailures() an hour. Logins are free to make, so this is
+//     what keeps a 4-digit PIN from being walked through with a fresh login every 5 tries. It leaves the
+//     tab's owner their own 5 tries after one other login has used up its 5.
+//   - per client IP, all codes: PIN_IP_FAILURES a day (so one client cannot walk through many tabs).
+// The attempt is recorded before the PIN is checked, so parallel guesses cannot get past a limit. A
+// refused attempt is removed again: retrying while locked neither extends a lock nor counts toward the
+// other limits. A success removes this guesser's tries for the code (nobody else's) and this attempt
+// of the IP's.
+export async function recoverTab(env: Env, code: string, pin: string, rawIp: string, who: string): Promise<RecoverResult> {
   const t = Date.now();
   const ip = ipBucket(rawIp);
-  const [, , byCode, byIp] = await env.DB.batch([
-    env.DB.prepare('INSERT INTO pin_failures (code, at) VALUES (?, ?)').bind(code, t),
-    env.DB.prepare('INSERT INTO pin_ip_failures (ip, at) VALUES (?, ?)').bind(ip, t),
-    env.DB.prepare('SELECT COUNT(*) AS n, MAX(id) AS last FROM pin_failures WHERE code = ? AND at > ?').bind(code, t - PIN_LOCK_WINDOW_MS),
-    env.DB.prepare('SELECT COUNT(*) AS n, MAX(id) AS last FROM pin_ip_failures WHERE ip = ? AND at > ?').bind(ip, t - PIN_IP_WINDOW_MS),
+  const since = t - PIN_LOCK_WINDOW_MS;
+  const [mine, mineIp, byWho, byCode, byIp] = await env.DB.batch([
+    env.DB.prepare('INSERT INTO pin_failures (code, at, who) VALUES (?, ?, ?) RETURNING id').bind(code, t, who),
+    env.DB.prepare('INSERT INTO pin_ip_failures (ip, at) VALUES (?, ?) RETURNING id').bind(ip, t),
+    env.DB.prepare('SELECT COUNT(*) AS n FROM pin_failures WHERE code = ? AND who = ? AND at > ?').bind(code, who, since),
+    env.DB.prepare('SELECT COUNT(*) AS n FROM pin_failures WHERE code = ? AND at > ?').bind(code, since),
+    env.DB.prepare('SELECT COUNT(*) AS n FROM pin_ip_failures WHERE ip = ? AND at > ?').bind(ip, t - PIN_IP_WINDOW_MS),
   ]);
-  const codeRow = (byCode?.results as { n: number; last: number }[] | undefined)?.[0];
-  const ipRow = (byIp?.results as { n: number; last: number }[] | undefined)?.[0];
-  const forget = (alsoCode: boolean) => env.DB.batch([
-    env.DB.prepare('DELETE FROM pin_ip_failures WHERE id = ?').bind(ipRow?.last ?? null),
-    alsoCode
-      ? env.DB.prepare('DELETE FROM pin_failures WHERE code = ?').bind(code)
-      : env.DB.prepare('DELETE FROM pin_failures WHERE id = ?').bind(codeRow?.last ?? null),
+  const id = (r: typeof mine) => (r?.results as { id: number }[] | undefined)?.[0]?.id ?? null;
+  const count = (r: typeof mine) => (r?.results as { n: number }[] | undefined)?.[0]?.n ?? 0;
+  const forget = (mineToo: boolean) => env.DB.batch([
+    env.DB.prepare('DELETE FROM pin_ip_failures WHERE id = ?').bind(id(mineIp)),
+    mineToo
+      ? env.DB.prepare('DELETE FROM pin_failures WHERE code = ? AND who = ?').bind(code, who)
+      : env.DB.prepare('DELETE FROM pin_failures WHERE id = ?').bind(id(mine)),
   ]);
-  const ipLocked = (ipRow?.n ?? 0) > PIN_IP_FAILURES;
-  if (ipLocked || (codeRow?.n ?? 0) > PIN_LOCK_FAILURES) {
+  const reason = count(byIp) > PIN_IP_FAILURES ? 'ip_locked'
+    : count(byWho) > PIN_LOCK_FAILURES ? 'locked'
+    : count(byCode) > codeLockFailures(env) ? 'code_locked' : null;
+  if (reason) {
     await forget(false);
-    return { ok: false, reason: ipLocked ? 'ip_locked' : 'locked' };
+    return { ok: false, reason };
   }
   const tab = isTabCode(code) ? await tabByCode(env, code) : null;
   if (!(await pinMatches(tab, pin))) return { ok: false, reason: 'bad_pin' };

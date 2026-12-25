@@ -17,10 +17,11 @@ import {
 } from './pos';
 import { barEvent, emit, ntfyRound, pushItemStatus } from './pos-notify';
 import { buildReceipt } from './receipt';
+import { knownGuest } from './served';
 import { runningLow, stockChanged } from './stock';
 import { exportCsv, nightStats, nightsList, parseBound } from './stats';
 import {
-  TAB_NAME_MAX, type TabRow, createTab, deleteTab, forgetKey, getTab, isPin, isTabCode, isTabKey, issueKey, listTabs,
+  TAB_NAME_MAX, type TabRow, createTab, deleteTab, forgetKey, getTab, guesser, isPin, isTabCode, isTabKey, issueKey, listTabs,
   mergeTabs, normalizeCode, recoverTab, tabByKey, tabView, touchTab, updateTab,
 } from './tabs';
 import { cleanOptional, cleanText } from './text';
@@ -218,14 +219,19 @@ export function registerPosRoutes(app: Hono<AppEnv>) {
   app.post('/tabs/recover', async c => {
     const session = needSession(c);
     if (session instanceof Response) return session;
-    if (await limited(c.env.PIN_LIMITER, `pin:${ip(c)}`)) return fail(c, 429, 'rate_limited', 'Too many attempts, try again in a minute');
+    // Per login first (more than anyone needs: 5 wrong PINs lock a login out), so one login that keeps trying
+    // cannot use up the limit that everyone in the house shares.
+    const who = await guesser(session.jti);
+    if (await limited(c.env.ORDER_LIMITER, `pin:${who}`) || await limited(c.env.PIN_LIMITER, `pin:${ip(c)}`)) {
+      return fail(c, 429, 'rate_limited', 'Too many attempts, try again in a minute');
+    }
     const body = await jsonBody<any>(c);
     const code = normalizeCode(body?.code);
     if (!isTabCode(code) || !isPin(body?.pin)) return fail(c, 400, 'bad_request', 'Enter your 4-character tab code and 4-digit PIN');
-    const r = await recoverTab(c.env, code, body.pin, ip(c));
-    if (!r.ok && r.reason === 'locked') return fail(c, 429, 'locked', 'Too many wrong PINs for this tab. Try again in an hour or ask the bartender.');
-    // Same shape as the per-tab lockout, which the site already handles.
-    if (!r.ok && r.reason === 'ip_locked') return fail(c, 429, 'locked', 'Too many wrong PINs from this device. Try again tomorrow or ask the bartender.');
+    const r = await recoverTab(c.env, code, body.pin, ip(c), who);
+    if (!r.ok && (r.reason === 'locked' || r.reason === 'code_locked')) return fail(c, 429, 'locked', 'Too many wrong PINs for this tab. Try again in an hour or ask the bartender.');
+    // Same code as the per-tab lock; the site shows the message as it is.
+    if (!r.ok && r.reason === 'ip_locked') return fail(c, 429, 'locked', 'Too many wrong PINs from this network. PINs are off here for up to a day: start a new tab, or ask the bartender.');
     if (!r.ok) return fail(c, 401, 'bad_pin', "Wrong code or PIN. Tabs without a PIN can't be recovered: ask the bartender.");
     if (r.tab.banned) return fail(c, 403, 'tab_banned', 'This tab is closed. Talk to the bartender.');
     const key = await issueKey(c.env, r.tab.id);
@@ -353,7 +359,8 @@ export function registerPosRoutes(app: Hono<AppEnv>) {
 
     // Replays never reach the limiters (the key was looked up above and is re-checked here).
     if (await roundByKey(c.env, tab.id, key)) return refuse(409, 'conflict', roundErrors.conflict[1]);
-    if (await limited(c.env.ORDER_LIMITER, `round:${tab.id}`) || await limited(c.env.ORDER_IP_LIMITER, `order-ip:${ip(c)}`)) {
+    if (await limited(c.env.ORDER_LIMITER, `round:${tab.id}`)
+      || (await limited(c.env.ORDER_IP_LIMITER, `order-ip:${ip(c)}`) && !await knownGuest(c.env, session.role, tab.id))) {
       return refuse(429, 'rate_limited', 'Slow down - too many orders, try again in a minute');
     }
 
