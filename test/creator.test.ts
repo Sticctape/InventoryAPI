@@ -164,6 +164,13 @@ describe('creator', () => {
     expect((await json('GET', '/creator/review', undefined, { token: staff })).status).toBe(403);
     expect((await json('GET', '/creator/review', undefined, { token: owner })).status).toBe(200);
     expect((await json('GET', '/creator/spend', undefined, { token: staff })).status).toBe(403);
+    // Without a login, or with a revoked one, 401: the site then asks to sign in again.
+    env.OWNER_TOKEN_VERSION = '2';
+    for (const token of [undefined, owner]) {
+      const asked = [json('GET', '/creator/review', undefined, { token }), json('GET', '/creator/spend', undefined, { token }), json('POST', `/creator/creations/${CID}/review`, { action: 'approve' }, { token })];
+      expect((await Promise.all(asked)).map(r => [r.status, r.body.code])).toEqual(Array(3).fill([401, 'login_required']));
+    }
+    env.OWNER_TOKEN_VERSION = undefined;
     const r = await json('POST', `/creator/creations/${CID}/review`, { action: 'approve', edits: { name: ' Lime\u202e Spritz ', bogus: 1 } }, { token: owner });
     expect(r.status).toBe(200);
     const sent = creatorCalls.at(-1)!;

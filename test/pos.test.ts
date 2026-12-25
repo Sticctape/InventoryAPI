@@ -347,6 +347,126 @@ describe('rounds', () => {
     expect([a.status, b.status].sort()).toEqual([200, 201]);
     expect(a.body.round.id).toBe(b.body.round.id);
     expect((raw().prepare('SELECT COUNT(*) AS n FROM items').get() as any).n).toBe(1);
+    await settle();
+    expect(ntfyCalls).toHaveLength(1);
+  });
+
+  it('still announces a round whose phone drops off while it is being saved', async () => {
+    await openBar();
+    const { key, tab } = await newTab(guest);
+    await settle();
+    // Cloudflare stops the handler when the client is gone and only finishes what waitUntil already has. So: hold the
+    // insert, take what was handed over by then, and see that this alone sends the alert and the queue event.
+    const db = env.DB as any;
+    const batch = db.batch;
+    let write = () => {};
+    const saving = new Promise<void>(started => {
+      db.batch = async (stmts: unknown[]) => { db.batch = batch; started(); await new Promise<void>(r => { write = r; }); return batch(stmts); };
+    });
+    const sending = order(guest, key, [menuItem()], 'dropped-key-1');
+    await saving;
+    await new Promise(r => setTimeout(r, 5));
+    const kept = pending.splice(0);
+    write();
+    await Promise.all(kept);
+    expect(ntfyCalls.map(n => n.body)).toEqual([`Mike #${tab.code}: Final Ward`]);
+    expect(hubEvents().filter(e => e.type === 'round.created')).toHaveLength(1);
+
+    expect((await sending).status).toBe(201);
+    expect((await order(guest, key, [menuItem()], 'dropped-key-1')).status).toBe(200); // the phone's retry
+    await settle();
+    expect(ntfyCalls).toHaveLength(1);
+    expect(hubEvents().filter(e => e.type === 'round.created')).toHaveLength(1);
+  });
+
+  // 0 is the answer to the insert itself, the rest are the reads behind it.
+  it.each([0, 1, 2, 3, 4, 5])('announces a saved round when the database fails once after the insert (call %i)', async failing => {
+    await openBar();
+    const { key } = await newTab(guest);
+    await settle();
+    const db = env.DB as any;
+    const { batch, prepare } = db;
+    const gone = () => { throw new Error('D1_ERROR: Network connection lost.'); };
+    db.batch = async (stmts: unknown[]) => {
+      db.batch = batch;
+      const out = await batch(stmts);
+      if (!failing) gone();
+      let n = 0;
+      db.prepare = (sql: string) => { if (++n < failing) return prepare.call(db, sql); db.prepare = prepare; return gone(); };
+      return out;
+    };
+    expect((await order(guest, key, [menuItem()])).status).toBe(201);
+    await settle();
+    expect(ntfyCalls).toHaveLength(1);
+    expect(hubEvents().filter(e => e.type === 'round.created')).toHaveLength(1);
+  });
+
+  describe('while the owner removes its tab', () => {
+    // Runs `meanwhile` between the round request reading its tab and writing the round.
+    async function orderDuring(key: string, idemKey: string, meanwhile: () => Promise<{ status: number }>) {
+      const real = globalThis.fetch;
+      let reading = () => {}, answer = () => {};
+      const read = new Promise<void>(r => { reading = r; });
+      const gate = new Promise<void>(r => { answer = r; });
+      vi.stubGlobal('fetch', async (...a: Parameters<typeof fetch>) => { vi.stubGlobal('fetch', real); reading(); await gate; return real(...a); });
+      const sending = order(guest, key, [menuItem()], idemKey);
+      await read;
+      expect((await meanwhile()).status).toBe(200);
+      answer();
+      const r = await sending;
+      await settle();
+      return r;
+    }
+    const roundTabs = () => raw().prepare('SELECT tab_id FROM rounds').all().map((r: any) => r.tab_id);
+
+    it('deleted: asks for a new tab, saves and announces nothing', async () => {
+      await openBar();
+      const { key, tab } = await newTab(guest);
+      const r = await orderDuring(key, 'deleted-key-1', () => json('DELETE', `/tabs/${tab.id}`, undefined, { token: owner }));
+      expect([r.status, r.body.code]).toEqual([401, 'tab_required']);
+      expect(roundTabs()).toEqual([]);
+      expect(ntfyCalls).toEqual([]);
+    });
+
+    it('deleted right behind the insert: the same answer, not an empty round', async () => {
+      await openBar();
+      const { key, tab } = await newTab(guest);
+      const db = env.DB as any;
+      const batch = db.batch;
+      db.batch = async (stmts: unknown[]) => {
+        db.batch = batch;
+        const out = await batch(stmts);
+        await json('DELETE', `/tabs/${tab.id}`, undefined, { token: owner });
+        return out;
+      };
+      const r = await order(guest, key, [menuItem()]);
+      await settle();
+      expect([r.status, r.body.code]).toEqual([401, 'tab_required']);
+      expect(ntfyCalls).toEqual([]);
+    });
+
+    it('merged: the round lands once on the tab the phone belongs to now', async () => {
+      await openBar();
+      const a = await newTab(guest, 'Ann');
+      const b = await newTab(guest, 'Bob');
+      const merge = () => json('POST', `/tabs/${a.tab.id}/merge`, { into: b.tab.id }, { token: owner });
+      const r = await orderDuring(a.key, 'merged-key-1', merge);
+      expect([r.status, r.body.round.tab.name]).toEqual([201, 'Bob']);
+      expect((await order(guest, a.key, [menuItem()], 'merged-key-1')).status).toBe(200);
+      await settle();
+      expect(roundTabs()).toEqual([b.tab.id]);
+      expect(ntfyCalls.map(n => n.body)).toEqual([`Bob #${b.tab.code}: Final Ward`]);
+    });
+
+    it('merged into a banned tab: says that tab is closed', async () => {
+      await openBar();
+      const a = await newTab(guest, 'Ann');
+      const b = await newTab(guest, 'Bob');
+      await json('PATCH', `/tabs/${b.tab.id}`, { banned: true }, { token: owner });
+      const r = await orderDuring(a.key, 'banned-key-1', () => json('POST', `/tabs/${a.tab.id}/merge`, { into: b.tab.id }, { token: owner }));
+      expect([r.status, r.body.code]).toEqual([403, 'tab_banned']);
+      expect(roundTabs()).toEqual([]);
+    });
   });
 
   it('a plain round gets a normal-priority ntfy', async () => {
@@ -368,7 +488,9 @@ describe('rounds', () => {
     expect((await order(guest, key, Array(6).fill(menuItem()))).status).toBe(201);
     const capped = await order(guest, key, Array(2).fill(menuItem()));
     expect(capped.status).toBe(429);
-    expect(capped.body.code).toBe('too_many_open');
+    expect(capped.body).toMatchObject({ code: 'too_many_open', error: 'You have 7 drinks on the way and can add 1 more for now' });
+    expect((await order(guest, key, [menuItem()])).status).toBe(201);
+    expect((await order(guest, key, [menuItem()])).body).toMatchObject({ code: 'too_many_open', error: 'You already have 8 drinks on the way' });
 
     const s = await newTab(staff, 'Bartender');
     for (let i = 0; i < 2; i++) expect((await order(staff, s.key, Array(6).fill(menuItem()))).status).toBe(201);
@@ -754,8 +876,12 @@ describe('stats and CSV', () => {
     expect(s.by_hour.reduce((n: number, h: any) => n + h.count, 0)).toBe(3);
     expect((await json('GET', '/stats/nights/NOPE', undefined, { token: owner })).status).toBe(404);
 
-    const r = await call('GET', '/stats/export.csv?from=2000-01-01', undefined, { token: owner });
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2027-01-01T01:30:00Z')); // still New Year's Eve at the bar
+    const r = await call('GET', '/stats/export.csv?from=2000-01-01', undefined, { token: await login('own') });
+    vi.useRealTimers();
     expect(r.headers.get('Content-Type')).toContain('text/csv');
+    expect(r.headers.get('Content-Disposition')).toContain('streeters-drinks-2026-12-31.csv');
     const lines = (await r.text()).trim().split('\r\n');
     expect(lines[0]).toBe('night_id,round_id,item_id,created_at,tab_name,tab_code,type,drink,for_name,status,status_reason,ready_seconds,rating');
     expect(lines).toHaveLength(4);
@@ -1109,19 +1235,19 @@ describe('review fixes', () => {
       await json('POST', `/items/${a.id}/status`, { status: 'cancelled', version: 1 }, { token: staff }); // one custom at a time
       const b = (await order(guest, key, [customItem()])).body.round.items[0];
       env.BA_WRITE_TOKEN = 'ba-write';
-      const at = new Date().toISOString();
+      const at = '2027-01-01T01:30:00.000Z'; // still New Year's Eve at the bar
       setItem(a.id, { status: 'completed', completed_at: at });
       setItem(b.id, { status: 'completed', completed_at: at });
       expect((await save(a.id)).status).toBe(200);
       const nameA = baDrafts.at(-1)!.name;
-      expect(nameA).toBe(`Custom for Mike ${at.slice(0, 10)} #${a.id}`);
+      expect(nameA).toBe(`Custom for Mike 2026-12-31 #${a.id}`);
       baDrafts.at(-1)!.id = 501; // A's cocktail in BA
       // B's earlier attempt crashed and left a claim that has expired.
       setItem(b.id, { ba_cocktail_slug: `pending:${Date.now() - 3 * 60_000}` });
       const r = await save(b.id);
       expect(r.status).toBe(200);
       expect(r.body.item.ba_cocktail_id).toBe(777); // its own new draft, not A's 501
-      expect(baDrafts.at(-1)!.name).toBe(`Custom for Mike ${at.slice(0, 10)} #${b.id}`);
+      expect(baDrafts.at(-1)!.name).toBe(`Custom for Mike 2026-12-31 #${b.id}`);
     });
 
     it('keeps the claim when BA is unreachable, then searches again once it expires', async () => {

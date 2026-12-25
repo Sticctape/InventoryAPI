@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { app } from '../src/app';
 import worker from '../src/index';
 import { withSecurityHeaders } from '../src/security';
-import { fetchFromBa, parsePhotoPath, photoVersion, sniffImageType, upstreamUrls, warmPhotos } from '../src/photos';
+import { fetchFromBa, parsePhotoPath, photoVersion, sniffImageType, upstreamUrls, warmPhotos, WARM_SUBREQUESTS } from '../src/photos';
 import { JPEG, OTHER_BAR_COCKTAIL, SPEC_COCKTAIL, WEBP, makeEnv, makeR2, mockBa } from './helpers';
 
 const V = photoVersion(SPEC_COCKTAIL.images[0]);
@@ -214,6 +214,21 @@ describe('warmPhotos cron', () => {
     const second = await warmPhotos(env);
     expect(second).toMatchObject({ fetched: 0, failed: 0 });
     expect(ba.calls.some(u => u.includes('/uploads/'))).toBe(false);
+  });
+
+  it('counts the edge cache calls around the list too, which come out of the same 50', async () => {
+    let calls = 0;
+    vi.stubGlobal('caches', { default: { match: async () => { calls++; }, put: async () => { calls++; } } });
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
+      calls++;
+      const url = new URL(String(input));
+      if (url.pathname !== '/api/cocktails') return new Response(null, { status: 500 });
+      const page = Number(url.searchParams.get('page'));
+      const data = Array.from({ length: 100 }, (_, i) => ({ slug: `drink-${page}-${i}`, images: [{ ...SPEC_COCKTAIL.images[0], id: page * 100 + i }] }));
+      return Response.json({ data, meta: { last_page: 5 } });
+    });
+    expect(await warmPhotos(env)).toMatchObject({ complete: true });
+    expect(calls).toBe(WARM_SUBREQUESTS);
   });
 });
 

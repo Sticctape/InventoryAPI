@@ -55,9 +55,9 @@ staff role (so the site does not treat a guest's login as dead).
 
 Rate limits are sized for a house party where every guest shares one home IP: per IP `LOGIN_LIMITER` 60/min,
 `TAB_LIMITER` 30/min, `ORDER_IP_LIMITER` 60/min, `PIN_LIMITER` 20/min (also per tab for PIN changes); per tab
-`ORDER_LIMITER` 6/min. PINs are PBKDF2-SHA256, 20k iterations, stored as
-`pbkdf2$<iterations>$<hex>` (a bare hex hash is read as the earlier 100k format); the 5-wrong-PINs lockout is what
-protects a 4-digit PIN.
+`ORDER_LIMITER` 6/min (also per login for PIN recovery). PINs are PBKDF2-SHA256, 20k iterations, stored as
+`pbkdf2$<iterations>$<hex>` (a bare hex hash is read as the earlier 100k format); the wrong-PIN locks (see "Abuse
+limits") are what protects a 4-digit PIN.
 
 ## POS v2 (tabs, rounds, custom requests)
 
@@ -69,7 +69,7 @@ All POS responses are `Cache-Control: no-store`; errors are `{ error, code, ... 
 | --- | --- | --- | --- |
 | POST | `/tabs` | signed in | `{ name, pin? }` -> 201 `{ tab, tab_key }`; `TAB_LIMITER` per IP |
 | GET / PATCH | `/tabs/me` | [tab] | PATCH `{ name?, pin?: "1234" \| null }`; setting a PIN is limited per tab (`PIN_LIMITER`) |
-| POST | `/tabs/recover` | signed in | `{ code, pin }` -> new key; 401 `bad_pin`; 5 wrong PINs per code per hour -> 429 `locked`; `PIN_LIMITER` per IP |
+| POST | `/tabs/recover` | signed in | `{ code, pin }` -> new key; 401 `bad_pin`; too many wrong PINs -> 429 `locked` (the message says for how long; see "Abuse limits"); `PIN_LIMITER` per IP |
 | POST | `/tabs/me/forget` | [tab] | optional `{ endpoint }`; drops this device's key, that push subscription, and the tab's subscriptions made by this login |
 | GET | `/tabs/me/receipt?night=<id>\|all` | [tab] | joke receipt, always $0.00 due |
 | GET | `/tabs?q=` | owner | last 200 tabs by activity |
@@ -95,7 +95,7 @@ All POS responses are `Cache-Control: no-store`; errors are `{ error, code, ... 
 **Round checks, in order:** same `Idempotency-Key` from the tab within 24 h returns the original round (200), and
 every refusal below re-checks the key first, so a parallel retry gets the round rather than an error (replays never
 count against the rate limits);
-bar open (409 `closed`); not paused (409 `paused`); `ORDER_LIMITER` per tab and `ORDER_IP_LIMITER` per IP (429
+bar open (409 `closed`); not paused (409 `paused`); `ORDER_LIMITER` per tab and, for guests the bar has not served yet, `ORDER_IP_LIMITER` per IP (429
 `rate_limited`); every menu slug on tonight's menu and not 86'd (409 `unavailable` with `items`/`names`, whole round
 rejected); every drink option still offered (409 `option_unavailable`, same extras); at most 1 open custom per tab (409 `custom_limit`); at most 8 open items per tab, staff/owner exempt (429
 `too_many_open`). The insert itself re-checks open/paused/86/limits in SQL, so a race between the checks and the write
@@ -116,7 +116,8 @@ open/pause/86 action in the last 4 h is closed and its leftovers cancelled
 `tab.updated {tab_id}` (rename/ban/merge/delete), `stock.updated {low}`. Unknown types mean "refetch".
 
 **ntfy:** one message per round, e.g. `Mike #K7QD: 2x Paloma, Custom (smoky, strong)` plus `avoid:` and `note:`
-lines. Rounds with a custom request get `Priority: high` and the `sparkles` tag; others `default`.
+lines. Rounds with a custom request get `Priority: high` and the `sparkles` tag; others `default`. When rounds come in
+faster than the phone should buzz, some are named together in one message: see "Abuse limits".
 
 **Web Push** to every subscription bound to the tab (none for banned tabs) when an item becomes `ready`, `declined`,
 `needs_reply` (with the question) or is `cancelled` by staff (a guest's own cancel is not pushed). Closing the bar
@@ -270,13 +271,15 @@ sockets that are already open (they end at the token's original expiry, at most 
 
 ## Notifications
 
-**ntfy (new order alert to the owner).** When `NTFY_URL` is set, every new order is POSTed there:
-title `New order`, body like `Al: 2x Final Ward - less sweet`, priority `high`, tag `cocktail`.
+**ntfy (new order alert to the owner).** When `NTFY_URL` is set, new orders are POSTed there (in a rush
+several can share one message, see "Abuse limits"):
+title `New round`, body like `Al #K7QD: 2x Final Ward (less sweet)`, tag `cocktail` (more under "POS v2").
 Unset `NTFY_URL` turns it off. ntfy.sh limits senders by IP address and Workers share theirs with other Cloudflare
 customers, so `src/alerts.ts` first sends the alert through the homelab (`POST /v1/alerts` on the creator service,
-which posts to ntfy from the home connection), then straight to ntfy if that fails. After one retry it is held in KV
-for 30 minutes and the 5-minute cron keeps trying; a late alert says how old it is. Failures are logged (Workers
-Logs) and never affect the order. The home route needs `CREATOR_URL`, `CREATOR_TOKEN` and `NTFY_URL` in the
+which posts to ntfy from the home connection), then straight to ntfy if that fails, then both once more. If that fails
+too, the 5-minute cron names the round in a "More rounds waiting" message as soon as one gets through, for up to 6 hours
+(see "Abuse limits"). With `ALERT_LIMITS = "off"`, or if D1 has trouble, the alert waits in KV for 30 minutes instead,
+and a late one says how old it is. Failures are logged (Workers Logs) and never affect the order. The home route needs `CREATOR_URL`, `CREATOR_TOKEN` and `NTFY_URL` in the
 creator's `.env`; without them every alert goes straight to ntfy.
 
 **Web Push (guest's phone).** The site's service worker subscribes with the VAPID key from `/push/key` and
@@ -308,8 +311,9 @@ a book recipe and cites the parent. This Worker is its only client.
 by the model) and `note`. Finds never reach the review board or gallery and have their own daily limit (3x).
 
 Daily limits per requester (guest 3, friend 10, staff 20, owner unlimited) and the queue cap live in the
-creator service; `CREATOR_LIMITER` adds 4 starts per minute per IP here. All routes return 503 when the creator
-isn't configured.
+creator service. Here, `CREATOR_LIMITER` adds 4 starts per minute per requester and `CREATOR_IP_LIMITER` 20 per minute
+per IP, and guests the bar has not served yet share one pool of tries (429 `new_guest_limit`, see "Abuse limits").
+All routes return 503 when the creator isn't configured.
 
 Setup:
 ```
@@ -317,6 +321,78 @@ npx wrangler secret put CREATOR_TOKEN                  # X-Creator-Token from th
 npx wrangler secret put CREATOR_ACCESS_CLIENT_ID       # Access service token "streeter-api-creator"
 npx wrangler secret put CREATOR_ACCESS_CLIENT_SECRET
 ```
+
+## Abuse limits
+
+A guest at the party and a troublemaker look the same to this API: tabs and logins are free, and everyone in the house
+shares one IP address. So nothing in this section can stop an order: every round that passes the round checks is in the
+queue the moment it is sent, whatever happens to its phone alert.
+
+What a guest cannot fake is being **served**: a bartender (owner or staff) marked one of the tab's drinks Ready
+(`src/served.ts`). It survives an undo, a merge and the night closing. Drinks the system completes by itself do not count.
+Guests the bar has served, friends and staff are not held to the per-IP order limit (`ORDER_IP_LIMITER`) or the per-IP
+creator limit, so nobody else in the house can use those up for them. Their own per-tab limits still apply.
+
+**Phone alerts** (`src/alert-limits.ts`, numbers in `ALERT_LIMITS`). A round's alert goes out at once, unless
+
+| Limit | Number |
+| --- | --- |
+| one tab | 3 alerts in 10 minutes, 8 in an hour |
+| all tabs the bar has not served yet, together | 36 an hour, 90 in 24 hours |
+| everyone | 12 in 5 minutes |
+| the day | after 165 in 24 hours one per 4.5 minutes, after 215 one an hour |
+
+A round that is held back is named in the next alert that goes out ("Also waiting: Ann #2B4X") or in a "More rounds
+waiting" message from the 5-minute cron, unless the bar has touched it or the guest cancelled it by then. One message
+names as many tabs as fit (usually over 75), guests the bar has served first. The rest stay on the list for the next one, for
+up to 6 hours. Every round is on that list until a message that names it was handed over, so it is not forgotten when ntfy
+is down or the Worker is cut off. A message ntfy refused does not count toward these numbers. One that got no answer does,
+because the phone may have rung, and its rounds are named again after 10 minutes (an hour once the day is past 215) if
+nobody has touched them. If the database is slow, a round can be named twice, never zero times. Once the day's limit slows
+things down, every alert says so. The day's numbers keep a flood under ntfy.sh's 250 messages a day, which the homelab's
+own alerts share.
+
+**Cocktail creator** (`src/creator-pool.ts`, numbers in `GUEST_POOL`). The creator service counts a guest's daily tries by
+tab, so a fresh tab used to be a fresh allowance. Guests the bar has not served yet now share a pool: 8 creations in any
+10 minutes (a find counts as half of one), and 40 creations and 120 finds in 24 hours, counting only tabs that are still
+not served and not banned. When it is empty they get 429 `new_guest_limit`. A guest the bar has served has their own
+allowance, so nobody else can use it up. Friends, staff and the owner are never pooled. A try the creator refuses is given
+back. One it does not answer in time holds its place for the 10 minutes and does not count toward the day.
+
+**Tab PINs** (`recoverTab()` in `src/tabs.ts`). 5 wrong PINs for a code in an hour lock out only the login that typed them.
+10 wrong PINs for a code in an hour, from everyone together, lock that tab's PIN for everyone until the hour has passed.
+100 wrong PINs in 24 hours from one address, across all codes, lock PIN recovery for that address. A try that is refused
+does not count toward any of these. One login gets 6 tries a minute, so it cannot use up the 20 a minute per IP.
+
+**Turning one off.** Set the var in `wrangler.toml` and run `npm run deploy`. For right now, change it in the Cloudflare
+dashboard (Workers, streeter-api, Settings, Variables), but the next deploy puts back what `wrangler.toml` says.
+
+| Var | "off" means |
+| --- | --- |
+| `ALERT_LIMITS` | one phone alert for every round, no limits |
+| `CREATOR_GUEST_POOL` | every tab has its own allowance again |
+| `PIN_CODE_LOCK_FAILURES` | 5 wrong PINs from anyone lock a tab's PIN for everyone. A number from 5 to 1000 moves the limit |
+
+**What is left.**
+
+- Two logins typing wrong PINs on purpose can still lock one tab's PIN for an hour, and 100 wrong tries can lock PIN
+  recovery for the whole house for a day. The guest starts a new tab and the owner merges the old one into it
+  (`POST /tabs/:id/merge`, on the tabs page). To clear a lock by hand:
+  `npx wrangler d1 execute streeter-api --remote --command "DELETE FROM pin_failures WHERE code = 'K7QD'"`, or
+  `"DELETE FROM pin_ip_failures"` for the address lock.
+- Once someone has used up the creator's pool, a guest who has not had a drink yet has to wait for their first one to be
+  marked Ready, for up to a day. Banning the tabs that did it frees the day's places. So does
+  `npx wrangler d1 execute streeter-api --remote --command "DELETE FROM creator_uses"`. Ordering is not affected.
+- Someone with a script can still block signing in (60 a minute per IP), starting a tab (30) and PIN recovery (20) for
+  everyone on the house Wi-Fi while it runs, the bartender included, and sending rounds (60) for guests the bar has not
+  served yet. Sign in before the party and stay signed in, or use mobile data: whoever is signed in keeps working.
+- In a flood of orders the queue itself fills up. Pause ordering or ban the tabs. The last resort is a new
+  `CUSTOMER_PASSWORD` plus a bumped `CUSTOMER_TOKEN_VERSION`, which signs every guest out.
+- A busy night slows the phone down too, with nobody misbehaving: after 165 alerts in 24 hours it gets one per 4.5
+  minutes, after 215 one an hour, each naming everyone who is waiting. At 36 rounds an hour that starts after about 4
+  and a half hours, and it carries over to the next evening until 24 hours have passed. Work from the queue page then.
+  `ALERT_LIMITS = "off"` rings for every round again, but ntfy.sh stops at 250 a day and drops the rest.
+- The friend password is trusted: friends are not pooled.
 
 ## Party menus
 
@@ -589,6 +665,16 @@ Apply `0004_one_open_night.sql` **before** deploying the Worker that uses it
 with `closed_reason = 'duplicate'`) before adding the unique index, so it is safe on existing data. The current
 Worker keeps working on the migrated database.
 
+### Migration 0016 (abuse limits)
+
+Apply `0016_abuse_limits.sql` **before** deploying the Worker that uses it: PIN recovery writes to the new
+`pin_failures.who` column and answers 500 without it. (Phone alerts and the creator pool fall back to how they were.)
+It only adds things, so the Worker from before keeps working on the migrated database. To roll back, leave the migration
+in place, find the version from before with `npx wrangler deployments list` and run `npx wrangler rollback <version id>`
+(without an id it goes back one deployment, which may only be a changed var). For up to an hour after a rollback, a tab
+code with 5 or more recent wrong PINs is locked for everyone (the old rule), and rounds that were waiting to be named in
+a phone alert are not (they are in the queue). With `CUSTOMER_PASSWORD` set, `scripts/smoke.mjs` checks that the column is there.
+
 ## Smoke test after a deploy
 
 `scripts/smoke.mjs` checks the live API and prints each check as it runs (Node.js 22+, no install needed):
@@ -599,8 +685,9 @@ STAFF_PASSWORD=... FRIEND_PASSWORD=... node scripts/smoke.mjs   # + friend sees 
 ```
 
 Set `API_BASE` to test somewhere else (for example `API_BASE=http://127.0.0.1:8787/api/v2` against `npm run dev`).
-Read-only unless `--pos` is passed. `--pos` opens a tab named "Smoke test", sends one custom round
-(you get an ntfy), cancels it, and deletes the tab when `OWNER_PASSWORD` is set.
+Read-only unless `--pos` is passed (with `CUSTOMER_PASSWORD` it also tries one wrong PIN for a made-up tab code).
+`--pos` opens a tab named "Smoke test", sends one custom round (you get an ntfy), cancels it, and deletes the tab when
+`OWNER_PASSWORD` is set.
 
 ## Develop
 
