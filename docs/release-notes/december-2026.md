@@ -26,14 +26,15 @@ On this page:
 
 ## The last step
 
-Live since {{DEPLOY_DATE}}, {{API_TIME}}, as version `{{API_VERSION}}`. Two pull requests changed the API:
+Live since {{DEPLOY_DATE}}, {{API_TIME}}, as version `{{API_VERSION}}`. Three pull requests changed the API:
 
 - [28](https://github.com/Sticctape/InventoryAPI/pull/28) closes the gaps that a break test on 2026-12-21 had left open: flooding
   the phone, using up the cocktail creator and locking somebody else's tab.
 - [30](https://github.com/Sticctape/InventoryAPI/pull/30) fixes what a review of everything built since then found.
+- [31](https://github.com/Sticctape/InventoryAPI/pull/31) makes the busiest requests read far fewer database rows.
 
-The pages that go with them are the site's pull requests [30](https://github.com/Sticctape/sticctape.github.io/pull/30) and
-[32](https://github.com/Sticctape/sticctape.github.io/pull/32). [Pull request 27](https://github.com/Sticctape/InventoryAPI/pull/27) only adds
+The pages that go with them are the site's pull requests [30](https://github.com/Sticctape/sticctape.github.io/pull/30),
+[32](https://github.com/Sticctape/sticctape.github.io/pull/32) and [33](https://github.com/Sticctape/sticctape.github.io/pull/33). [Pull request 27](https://github.com/Sticctape/InventoryAPI/pull/27) only adds
 tests.
 
 ### For guests
@@ -62,6 +63,9 @@ tests.
   gets through.
 - **Merging or deleting a tab while its round is on the way** gives a clear answer. After a merge, the round lands on the merged tab.
 - **The last-pour warning stays** when the tab that ordered the drink is deleted.
+- **The database keeps up with a long night.** Cloudflare's free plan allows 5 million rows read a day, and ordering stops when they are used
+  up. After 200 rounds a phone's check now reads 191 rows and not 1,172, and the queue 1,276 and not 5,172. What that means for a whole
+  evening is under [known gaps](#known-gaps).
 - **Sign in before the party and stay signed in.** Somebody with a script on the house Wi-Fi can still block signing in for everyone while it
   runs, but whoever is signed in keeps working.
 
@@ -538,8 +542,10 @@ This comes from wrangler's own code and Cloudflare's documentation. It was not t
 **Could be noticed at a party, all unlikely:**
 
 - **On Cloudflare's free plan the database stops after 5 million rows read in a day,** and ordering stops with it until midnight UTC.
-  Whether this account is on the free plan is not recorded. An ordinary party stays far below that. Workers Paid ($5 a month) lifts the
-  limit within minutes, without a deploy ([D1 pricing](https://developers.cloudflare.com/d1/platform/pricing/)).
+  Whether this account is on the free plan is not recorded. By estimate, an evening with 100 rounds and one queue screen reads about 1.7
+  million rows, and one with 200 rounds and two queue screens about 5.9 million, so that one can still hit the limit. Before the last step
+  it was about 6.1 and 22 million. Workers Paid ($5 a month) lifts the limit within minutes, without a deploy
+  ([D1 pricing](https://developers.cloudflare.com/d1/platform/pricing/)).
 - **The same alert can arrive twice.** If the homelab answers very slowly, the alert is also sent straight to ntfy. The fix belongs in
   the creator service, where it was left alone because it could lose alerts instead. If ntfy got an alert but the answer
   went missing, its rounds are named again after 10 minutes if nobody has touched them, or after an hour once the day is past 215 alerts.

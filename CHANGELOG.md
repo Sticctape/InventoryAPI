@@ -38,6 +38,7 @@ The last step of the release. It went live at {{API_TIME}} as version `{{API_VER
 
 ### Fixed
 
+- **A busy night no longer uses up the database's daily allowance.** On Cloudflare's free plan the database stops after 5 million rows read in a day, and ordering stops with it. A phone's check, every 5 seconds, now reads about a sixth of the rows it did, the queue about a quarter. ([#31](https://github.com/Sticctape/InventoryAPI/pull/31))
 - **Guests can keep ordering when Bar Assistant is down.** `GET /bar` answered 502 then, so a freshly opened page had no "Add to round" buttons even though the menu and ordering still worked. It now has a saved copy of the bar's name, and answers without a name if there is no copy. ([#30](https://github.com/Sticctape/InventoryAPI/pull/30)) Site half: [32](https://github.com/Sticctape/sticctape.github.io/pull/32).
 - **A round that was saved no longer looks like it failed.** If the database takes a round and only its answer gets lost, the guest gets the round, not an error. The bar also hears about it when the guest's phone loses its connection while sending. ([#30](https://github.com/Sticctape/InventoryAPI/pull/30))
 - **Sending a round while the owner deletes or merges that tab** gives a clear answer instead of a server error. After a merge, the round lands on the merged tab. ([#30](https://github.com/Sticctape/InventoryAPI/pull/30))
