@@ -542,10 +542,9 @@ This comes from wrangler's own code and Cloudflare's documentation. It was not t
 **Could be noticed at a party, all unlikely:**
 
 - **On Cloudflare's free plan the database stops after 5 million rows read in a day,** and ordering stops with it until midnight UTC.
-  Whether this account is on the free plan is not recorded. By estimate, an evening with 100 rounds and one queue screen reads about 1.7
-  million rows, and one with 200 rounds and two queue screens about 5.9 million, so that one can still hit the limit. Before the last step
-  it was about 6.1 and 22 million. Workers Paid ($5 a month) lifts the limit within minutes, without a deploy
-  ([D1 pricing](https://developers.cloudflare.com/d1/platform/pricing/)).
+  By estimate, an evening with 100 rounds and one queue screen reads about 1.7 million rows, so a normal party fits. One with 200 rounds and
+  two queue screens reads about 5.9 million and can hit the limit. Before the last step it was about 6.1 and 22 million. The paid
+  plan lifts the limit ([D1 pricing](https://developers.cloudflare.com/d1/platform/pricing/)), but this bar stays on the free one on purpose.
 - **The same alert can arrive twice.** If the homelab answers very slowly, the alert is also sent straight to ntfy. The fix belongs in
   the creator service, where it was left alone because it could lose alerts instead. If ntfy got an alert but the answer
   went missing, its rounds are named again after 10 minutes if nobody has touched them, or after an hour once the day is past 215 alerts.
