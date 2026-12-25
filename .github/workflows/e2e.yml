@@ -25,37 +25,41 @@ jobs:
           path: InventoryAPI
           persist-credentials: false
       # A change to both repositories uses one branch name. Test the two open pull requests together; otherwise use main.
-      - name: Pick the site version to test with
-        id: site
+      - name: Look for a pull request to test with
+        id: other
         env:
           GH_TOKEN: ${{ github.token }}
           BRANCH: ${{ github.head_ref }}
         run: |
-          ref=main
+          pr=
           if [ -n "$BRANCH" ]; then
             pr=$(gh api -X GET repos/Sticctape/sticctape.github.io/pulls -f state=open -f head="Sticctape:$BRANCH" --jq '.[0].number // empty')
-            if [ -n "$pr" ]; then
-              # Asking also makes GitHub bring that pull request's merge result up to date, which can take a moment.
-              for _ in 1 2 3 4 5; do
-                mergeable=$(gh api "repos/Sticctape/sticctape.github.io/pulls/$pr" --jq '.mergeable | tostring')
-                if [ "$mergeable" != null ]; then break; fi
-                sleep 3
-              done
-              if [ "$mergeable" = false ]; then
-                echo "::error::sticctape.github.io pull request $pr has conflicts with main, so the two can't be tested together. Fix those first."
-                exit 1
-              fi
-              ref="refs/pull/$pr/merge"
-            fi
           fi
-          echo "ref=$ref" >> "$GITHUB_OUTPUT"
-          echo "Tested with sticctape.github.io \`$ref\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "pr=$pr" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         with:
           repository: Sticctape/sticctape.github.io
-          ref: ${{ steps.site.outputs.ref }}
+          ref: main
           path: site
           persist-credentials: false
+          # Merging needs the whole history.
+          fetch-depth: ${{ steps.other.outputs.pr && '0' || '1' }}
+      # Merged here, because GitHub's own merge result (refs/pull/N/merge) can be older than main.
+      - name: Get the site version to test with
+        working-directory: site
+        env:
+          PR: ${{ steps.other.outputs.pr }}
+        run: |
+          tested="sticctape.github.io \`main\` ($(git rev-parse --short HEAD))"
+          if [ -n "$PR" ]; then
+            git fetch --quiet origin "refs/pull/$PR/head"
+            tested="$tested and pull request $PR ($(git rev-parse --short FETCH_HEAD))"
+            if ! git -c user.name=e2e -c user.email=e2e@localhost merge --quiet --no-edit FETCH_HEAD; then
+              echo "::error::sticctape.github.io pull request $PR has conflicts with main, so the two can't be tested together. Fix those first."
+              exit 1
+            fi
+          fi
+          echo "Tested with $tested" | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/setup-node@v4
         with:
           node-version: 22
