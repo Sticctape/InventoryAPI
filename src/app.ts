@@ -4,7 +4,7 @@ import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { cors } from 'hono/cors';
 import { QUEUE_ROLES, b64url, extractToken, roleForPassword, sha256Hex, signToken, verifyToken } from './auth';
-import { BarAssistantError, COCKTAIL_INCLUDES, baGet } from './ba';
+import { BarAssistantError, COCKTAIL_INCLUDES, baGet, patient } from './ba';
 import type { AppEnv, Env, Role } from './env';
 import { defer, ip, limited, requireQueueRole, role } from './http';
 import { cocktail, markEightySix, menu } from './menu';
@@ -41,6 +41,8 @@ app.use('*', async (c, next) => {
   await next();
   const res = withSecurityHeaders(c.res);
   if (res !== c.res) c.res = res;
+  // Only what a route marks as cacheable may be kept. The rest is the login token, who you are, refusals and errors.
+  if (!c.res.headers.has('Cache-Control') && c.req.method !== 'OPTIONS') c.header('Cache-Control', 'no-store');
 });
 
 app.use('*', async (c, next) => {
@@ -96,7 +98,8 @@ app.get('/me', c => c.json({ role: role(c) }));
 
 app.get('/bar', async c => {
   const [bar, state] = await Promise.all([
-    baGet<any>(c.env, `/bars/${encodeURIComponent(c.env.BA_BAR)}`),
+    // Only the name and blurb come from Bar Assistant. Without them the bar is still open and taking orders.
+    baGet<any>(c.env, `/bars/${encodeURIComponent(c.env.BA_BAR)}`, { snapshot: true }).catch(() => ({})),
     barState(c.env),
   ]);
   const b = bar.data ?? bar;
@@ -147,7 +150,7 @@ app.get('/cocktails', async c => {
   params.set('page', String(Number.isFinite(page) && page > 0 ? Math.min(page, 500) : 1));
 
   const isDefault = [...params.keys()].length === 4 && params.get('page') === '1';
-  const raw = await baGet<any>(c.env, `/cocktails?${params}`, { snapshot: isDefault });
+  const raw = await baGet<any>(c.env, `/cocktails?${params}`, isDefault ? { snapshot: true } : { signal: patient() });
   const who = role(c);
   cacheFor(c, 300);
   return c.json({
@@ -163,7 +166,7 @@ app.get('/cocktails', async c => {
 app.get('/cocktails/:slug', async c => {
   const slug = c.req.param('slug');
   if (!/^[a-z0-9-]{1,120}$/i.test(slug)) return c.json({ error: 'Not found' }, 404);
-  const data = viewFor(await cocktail(c.env, slug), role(c));
+  const data = viewFor(await cocktail(c.env, slug, patient()), role(c));
   cacheFor(c, 300);
   return c.json(data);
 });

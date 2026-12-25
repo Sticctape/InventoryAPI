@@ -51,10 +51,10 @@ export function makeKV() {
     get: async (k: string) => m.get(k) ?? null,
     put: async (k: string, v: string) => { m.set(k, v); },
     delete: async (k: string) => { m.delete(k); },
-    list: async ({ prefix = '' }: { prefix?: string } = {}) => ({
-      keys: [...m.keys()].filter(k => k.startsWith(prefix)).map(name => ({ name })),
-      list_complete: true,
-    }),
+    list: async ({ prefix = '', limit = 1000 }: { prefix?: string; limit?: number } = {}) => {
+      const names = [...m.keys()].filter(k => k.startsWith(prefix)).sort();
+      return { keys: names.slice(0, limit).map(name => ({ name })), list_complete: names.length <= limit };
+    },
     map: m,
   };
 }

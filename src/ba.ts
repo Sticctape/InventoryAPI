@@ -3,6 +3,13 @@ import type { Env } from './env';
 const EDGE_TTL = 120;              // seconds a BA response is reused at the edge
 const SNAPSHOT_TTL = 7 * 24 * 3600; // last-good copy kept in KV for outages
 const SNAPSHOT_EVERY = 30 * 60;    // write the KV copy at most this often per path
+// A homelab that hangs must not hold up a guest who can have the saved copy. The library has none for a search or a recipe page,
+// and there a slow answer beats none: those requests get nearly the 15 s the site itself waits, for all their reads together.
+export const BA_TIMING = { timeoutMs: 6000, noCopyMs: 14_000 };
+export const patient = () => AbortSignal.timeout(BA_TIMING.noCopyMs);
+const HANGING_MS = 30_000;         // after a time-out, saved copies are used right away for this long
+let hangingUntil = 0;              // per Worker instance: a cache entry would cost every read one more call
+export const forgetHanging = () => { hangingUntil = 0; }; // for tests
 
 export class BarAssistantError extends Error {
   constructor(public status: number, message: string) { super(message); }
@@ -25,33 +32,47 @@ function edgeCache(): Cache | null {
   return typeof caches !== 'undefined' ? (caches as unknown as { default: Cache }).default : null;
 }
 
+/** The copies only save time: one that is refused (a free Worker gets 50 calls per request, these included) must not cost us a good answer. */
+async function spare<T>(work: () => Promise<T>): Promise<T | undefined> {
+  try { return await work(); } catch (err) { console.error('Copy skipped', err); return undefined; }
+}
+
 /**
  * GET a Bar Assistant endpoint (path after /api, e.g. `/menu?bar_id=1`) with the read-only token.
  * The bar itself stays private in Bar Assistant; only this Worker decides what the public sees.
  * Order of preference: edge cache -> live BA -> KV last-good snapshot (homelab down).
  * `snapshot` paths are also stored in KV so the site keeps working through outages.
+ * Outside calls: up to 5 with `snapshot` (PAGE_CALLS in unlocks.ts), 3 without, 1 with `edge: false`, 1 for an edge copy.
  */
-export async function baGet<T = unknown>(env: Env, path: string, opts: { snapshot?: boolean } = {}): Promise<T> {
+export async function baGet<T = unknown>(env: Env, path: string, opts: { snapshot?: boolean; edge?: false; signal?: AbortSignal } = {}): Promise<T> {
   const url = `${env.BA_URL.replace(/\/$/, '')}/api${path}`;
   const cacheKey = new Request(`https://ba-cache.internal${path}`);
-  const cache = edgeCache();
+  const cache = opts.edge === false ? null : edgeCache();
 
-  const hit = await cache?.match(cacheKey);
+  const hit = cache && await spare(() => cache.match(cacheKey));
   if (hit) return hit.json() as Promise<T>;
 
+  if (opts.snapshot && Date.now() < hangingUntil) {
+    const snap = await env.CACHE.get(`ba:${path}`);
+    if (snap) return JSON.parse(snap) as T;
+  }
+
   let resp: Response | null = null;
+  let body = '';
   try {
-    resp = await fetch(url, { headers: baHeaders(env) });
-  } catch {
+    resp = await fetch(url, { headers: baHeaders(env), signal: opts.signal ?? AbortSignal.timeout(BA_TIMING.timeoutMs) });
+    if (resp.ok) body = await resp.text();
+  } catch (err) {
     resp = null;
+    // Only a read that has a saved copy says so: one slow search must not put the menu back to an older copy.
+    if (opts.snapshot && (err as Error)?.name === 'TimeoutError') hangingUntil = Date.now() + HANGING_MS;
   }
 
   if (resp && resp.ok) {
-    const body = await resp.text();
-    await cache?.put(cacheKey, new Response(body, {
+    if (cache) await spare(() => cache.put(cacheKey, new Response(body, {
       headers: { 'Content-Type': 'application/json', 'Cache-Control': `max-age=${EDGE_TTL}` },
-    }));
-    if (opts.snapshot) await maybeSnapshot(env, path, body, cache);
+    })));
+    if (opts.snapshot) await spare(() => maybeSnapshot(env, path, body, cache));
     return JSON.parse(body) as T;
   }
 
@@ -79,7 +100,7 @@ export const COCKTAIL_INCLUDES = 'ingredients.ingredient,images,tags,glass,metho
  * the Bar-Assistant-Bar-Id bar; its detail route is not). Ids that are not in the bar are simply absent.
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-export async function barCocktailsByIds(env: Env, ids: string[], opts: { snapshot?: boolean } = {}): Promise<Map<string, any>> {
+export async function barCocktailsByIds(env: Env, ids: string[], opts: { snapshot?: boolean; signal?: AbortSignal } = {}): Promise<Map<string, any>> {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const out = new Map<string, any>();
   const clean = [...new Set(ids.filter(id => /^\d{1,10}$/.test(id)))].sort((a, b) => Number(a) - Number(b));
@@ -101,15 +122,15 @@ export async function barCocktailsByIds(env: Env, ids: string[], opts: { snapsho
  * then confirmed against the bar-scoped list.
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-export async function barCocktail(env: Env, idOrSlug: string): Promise<any> {
+export async function barCocktail(env: Env, idOrSlug: string, signal?: AbortSignal): Promise<any> {
   let id = idOrSlug;
   if (!/^\d{1,10}$/.test(idOrSlug)) {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const r = await baGet<any>(env, `/cocktails/${encodeURIComponent(idOrSlug)}?include=images`);
+    const r = await baGet<any>(env, `/cocktails/${encodeURIComponent(idOrSlug)}?include=images`, { signal });
     id = String((r.data ?? r)?.id ?? '');
     if (!/^\d{1,10}$/.test(id)) throw new BarAssistantError(404, 'Not found');
   }
-  const c = (await barCocktailsByIds(env, [id])).get(id);
+  const c = (await barCocktailsByIds(env, [id], { signal })).get(id);
   if (!c) throw new BarAssistantError(404, 'Not found');
   return c;
 }

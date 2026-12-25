@@ -4,12 +4,13 @@ import type { Context, Hono } from 'hono';
 import { sha256Hex } from './auth';
 import { BarAssistantError } from './ba';
 import { BaWriteError, createDraft, draftCocktail, draftId, findDraftByName } from './bawrite';
+import { barToday } from './dates';
 import type { AppEnv, Env, Role, Session } from './env';
 import { defer, ip, jsonBody, limited, requireQueueRole, role } from './http';
 import { cocktail, menu, menuCocktails } from './menu';
 import { parseOptions, resolveOptions } from './options';
 import {
-  type CustomSpec, type ItemRow, type ItemStatus, type NewItem, type TransitionError, ITEM_STATUSES, MAX_ITEMS_PER_ROUND, MAX_OPEN_CUSTOM_PER_TAB,
+  type CustomSpec, type ItemRow, type ItemStatus, type NewItem, type Round, type TransitionError, ITEM_STATUSES, MAX_ITEMS_PER_ROUND, MAX_OPEN_CUSTOM_PER_TAB,
   MAX_OPEN_ITEMS_PER_TAB, MESSAGE_MAX, PAUSE_MESSAGE_MAX, REASON_MAX, IDEMPOTENCY_TTL_MS,
   applyStatus, askGuest, barState, createRound, currentNight, eightySix, expireIdempotencyKeys, getItem,
   guestReply, itemView, messagesFor, openCounts, queueRounds, roundByKey, roundView, roundsForTab,
@@ -165,9 +166,14 @@ const roundErrors = {
   unavailable: [409, 'Some drinks just ran out'],
   option_unavailable: [409, "One of your changes isn't available anymore"],
   custom_limit: [409, `You can have ${MAX_OPEN_CUSTOM_PER_TAB} custom request on the go at a time`],
-  too_many_open: [429, `You already have ${MAX_OPEN_ITEMS_PER_TAB} drinks on the way`],
   conflict: [409, 'Something changed, please try again'],
 } as const;
+
+// A round can also be refused while a smaller one would still fit, so say how much does.
+function tooManyOpen(open: number) {
+  const room = MAX_OPEN_ITEMS_PER_TAB - open;
+  return room > 0 ? `You have ${open} drinks on the way and can add ${room} more for now` : `You already have ${open} drinks on the way`;
+}
 
 // ---------------------------------------------------------------------------
 // Routes
@@ -391,18 +397,34 @@ export function registerPosRoutes(app: Hono<AppEnv>) {
     const counts = await openCounts(c.env, tab.id);
     const customs = items.filter(i => i.type === 'custom').length;
     if (counts.customs + customs > MAX_OPEN_CUSTOM_PER_TAB) return refuse(409, 'custom_limit', roundErrors.custom_limit[1]);
-    if (!exempt && counts.items + items.length > MAX_OPEN_ITEMS_PER_TAB) return refuse(429, 'too_many_open', roundErrors.too_many_open[1]);
+    if (!exempt && counts.items + items.length > MAX_OPEN_ITEMS_PER_TAB) return refuse(429, 'too_many_open', tooManyOpen(counts.items));
 
-    const res = await createRound(c.env, { night, tab, role: session.role, key, items, exemptFromCap: exempt });
-    if (!res.ok) {
-      const [status, message] = roundErrors[res.code];
-      return refuse(status, res.code, message);
+    const place = (on: TabRow) => createRound(c.env, { night, tab: on, role: session.role, key, items, exemptFromCap: exempt });
+    // Handed over whole before the insert is done: a phone that drops its connection stops the rest of this handler, and a
+    // saved round must still reach the queue and the owner's phone. Only the request that created it announces it.
+    const placing = place(tab).then(async first => {
+      // The owner merged this tab into another one meanwhile: the phone's key opens that one now, so the round goes there.
+      const merged = !first.ok && first.code === 'tab_gone' ? await tabByKey(c.env, c.req.header('X-Tab-Key')!) : null;
+      const res = merged && !merged.banned ? await place(merged) : first;
+      // Saved, so one failed read must not cost it its alert.
+      const view = (id: string) => roundView(c.env, id).catch(() => roundView(c.env, id));
+      return { res, round: res.ok ? await view(res.round.id) : null };
+    });
+    const announce = (send: (round: Round) => Promise<void>) =>
+      defer(c, placing.then(({ res, round }) => (res.ok && res.created && round ? send(round) : undefined)));
+    announce(round => emit(c.env, 'round.created', { round }));
+    announce(round => ntfyRound(c.env, round));
+
+    const { res, round } = await placing;
+    if (res.ok && round) return ok(c, { round }, res.created ? 201 : 200);
+    if (res.ok || res.code === 'tab_gone') {
+      // Deleted: the same answer as for any other request with this key.
+      const now = await tabFromHeader(c);
+      return now instanceof Response ? now : fail(c, 409, 'conflict', roundErrors.conflict[1]);
     }
-    const round = (await roundView(c.env, res.round.id))!;
-    if (!res.created) return ok(c, { round });
-    defer(c, emit(c.env, 'round.created', { round }));
-    defer(c, ntfyRound(c.env, round));
-    return ok(c, { round }, 201);
+    if (res.code === 'too_many_open') return refuse(429, res.code, tooManyOpen(res.open));
+    const [status, message] = roundErrors[res.code];
+    return refuse(status, res.code, message);
   });
 
   app.get('/rounds/mine', async c => {
@@ -641,7 +663,7 @@ export function registerPosRoutes(app: Hono<AppEnv>) {
       : await exportCsv(c.env, parseBound(c.req.query('from'), false), parseBound(c.req.query('to'), true));
     return c.body(csv, 200, {
       'Content-Type': 'text/csv; charset=utf-8',
-      'Content-Disposition': `attachment; filename="streeters-drinks-${new Date().toISOString().slice(0, 10)}.csv"`,
+      'Content-Disposition': `attachment; filename="streeters-drinks-${barToday()}.csv"`,
       'Cache-Control': 'no-store',
     });
   });

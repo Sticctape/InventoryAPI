@@ -165,12 +165,15 @@ describe('things added by hand', () => {
   });
 
   it('turns a bought bottle into a full one on the shelf, off the public page until it is filled in', async () => {
+    vi.setSystemTime(new Date('2027-01-01T01:00:00Z')); // 8 pm on New Year's Eve at the bar
+    owner = await login('own');
     const { line } = (await add({ label: 'Sweet Vermouth', ingredient_id: 12, note: '+2 drinks', qty: 2 })).body;
     const r = (await buy(line)).body;
     expect(r.lines).toEqual([]);
     expect(r.bought).toMatchObject([{ label: 'Sweet Vermouth', qty: 2, new_bottle: true }]);
     expect(bottle(r.bought[0].bottle_id)).toMatchObject({
       brand: 'Sweet Vermouth', name: 'Sweet Vermouth', kind: 'fortified', size_ml: 750, level_ml: 750, spares: 1, listed: 0, ingredient_id: 12, ingredient_name: 'Sweet Vermouth',
+      bought_on: '2026-12-31',
     });
     expect((await api('GET', '/shelf', undefined, null)).body.bottles).toEqual([]);
     expect((await api('GET', '/bottles')).body.bottles).toHaveLength(1);
@@ -220,6 +223,36 @@ describe('buying', () => {
     expect((await list()).bottles.filter((b: any) => b.label === 'Suze')).toHaveLength(1);
     expect((await buy(line)).body.code).toBe('gone');
     for (const bad of [{ line }, { op: 'short', line }, { op: 'long-enough', line, qty: 0 }]) expect((await api('POST', '/shopping/bought', bad)).status).toBe(400);
+  });
+
+  it('counts a line once when two phones get it at the same moment', async () => {
+    // Runs after the next purchase has looked at the list, and before it writes.
+    const meanwhile = (what: () => unknown) => {
+      const db = env.DB as any;
+      const batch = db.batch;
+      db.batch = async (steps: unknown[]) => { db.batch = batch; await what(); return batch(steps); };
+    };
+    for (const [label, bottles] of [['Suze liqueur', 1], ['Limes', 0]] as const) {
+      const { line } = (await add({ label })).body;
+      meanwhile(async () => expect((await buy(line)).status).toBe(200));
+      expect((await buy(line)).body.code, label).toBe('gone');
+      const now = await list();
+      expect(now.bought.filter((b: any) => b.label === label), label).toHaveLength(1);
+      expect(now.bottles.filter((b: any) => b.label === label), label).toHaveLength(bottles);
+    }
+    const one = await make({ level: 0 });
+    meanwhile(() => buy(`b-${one}`, { qty: 1 }));
+    expect((await buy(`b-${one}`, { qty: 1 })).body.code).toBe('gone');
+    expect(bottle(one)).toMatchObject({ level_ml: 750, spares: 0 });
+    // Each got one of the two that were wanted, and a drink poured meanwhile is no reason to refuse.
+    const two = await make({ name: 'Riserva', level: 1, target: 2 });
+    meanwhile(() => buy(`b-${two}`, { qty: 1 }));
+    expect((await buy(`b-${two}`, { qty: 1 })).status).toBe(200);
+    expect(bottle(two).spares).toBe(2);
+    const three = await make({ name: 'Third', level: 1 });
+    meanwhile(() => sql().prepare('UPDATE bottles SET level_ml = level_ml - 60 WHERE id = ?').run(three));
+    expect((await buy(`b-${three}`)).status).toBe(200);
+    expect(bottle(three).spares).toBe(1);
   });
 
   it('undoes a purchase: the shelf and the line are as they were', async () => {

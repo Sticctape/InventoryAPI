@@ -249,7 +249,9 @@ export function registerCreatorRoutes(app: Hono<AppEnv>) {
   });
 
   // ---- Owner: approval board, review, spend ----
-  const ownerOnly = (c: C) => (role(c) === 'owner' ? null : fail(c, 403, 'forbidden', 'Owner only'));
+  // Without a login 401, like every other owner route: the site then asks to sign in again.
+  const ownerOnly = (c: C) => (role(c) === 'owner' ? null
+    : c.get('session') ? fail(c, 403, 'forbidden', 'Owner only') : fail(c, 401, 'login_required', 'Sign in first'));
 
   app.get('/creator/review', async c => {
     const denied = ownerOnly(c);

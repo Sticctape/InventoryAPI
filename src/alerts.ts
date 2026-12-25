@@ -23,6 +23,9 @@ interface HeldAlert extends OwnerAlert { at: number }
 export const ALERT_TIMING = { timeoutMs: 5000, retryMs: 2000 };
 export const HELD_PREFIX = 'alert:held:';
 export const HOLD_S = 30 * 60;
+// A free Worker gets 50 outside calls (fetch and Cache API) per run. A held alert takes up to 2, and the stock catch-up in the
+// same cron run up to 15 (3 drinks, 5 each), so 12 alerts make 39. The others stay in KV as they are for the next run.
+const RESEND_PER_RUN = 12;
 
 /** 'unsure': no answer in time, so the phone may have rung anyway. */
 export type Handover = 'sent' | 'refused' | 'unsure';
@@ -88,7 +91,7 @@ export async function sendOwnerAlert(env: Env, alert: OwnerAlert, hold = true): 
 export async function resendHeldAlerts(env: Env): Promise<number> {
   if (!env.NTFY_URL) return 0;
   let sent = 0;
-  const { keys } = await env.CACHE.list({ prefix: HELD_PREFIX, limit: 20 });
+  const { keys } = await env.CACHE.list({ prefix: HELD_PREFIX, limit: RESEND_PER_RUN });
   for (const { name } of keys) {
     const raw = await env.CACHE.get(name);
     if (!raw) continue;
