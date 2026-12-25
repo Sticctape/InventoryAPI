@@ -10,10 +10,17 @@ Bar Assistant (homelab, Cloudflare Tunnel; bar stays private)
         ▼
 streeter-api Worker ── D1 (tabs, rounds, items, bar nights, push subscriptions) ── KV (last-good BA snapshots)
         │        └── QueueHub Durable Object ── WebSocket ──▶ bar queue screen
-        │        └── ntfy (new order alert)   └── Web Push ──▶ guest phones (Ready / Declined)
+        │        └── ntfy (new order alert)   └── Web Push ──▶ guest phones (Ready / Declined / question / cancelled)
         ▼
 streeter.cc site, friends' phones, bar queue screen
 ```
+
+## Documentation
+
+- [CHANGELOG.md](CHANGELOG.md): what changed in this API and when it went live, newest first.
+- [Release notes, December 2026](docs/release-notes/december-2026.md): the whole release in plain words.
+- [Host guide](https://github.com/Sticctape/sticctape.github.io/blob/main/docs/host-guide/README.md) (in the site's repo):
+  how to run a party with the site, step by step.
 
 ## Roles
 
@@ -22,7 +29,7 @@ streeter.cc site, friends' phones, bar queue screen
 | public | no login | menu, cocktail names, photos, tags, ingredient names |
 | `customer` | `CUSTOMER_PASSWORD` (party QR) | the above + order; 8 h sessions |
 | `friend` | `FRIEND_PASSWORD` | full specs + order; 7 day sessions |
-| `staff` / `owner` | `STAFF_PASSWORD` / `OWNER_PASSWORD` | specs, open/close the bar, run the queue |
+| `staff` / `owner` | `STAFF_PASSWORD` / `OWNER_PASSWORD` | specs, open/close the bar, run the queue; 24 h sessions |
 
 Bump `<ROLE>_TOKEN_VERSION` to sign out everyone with that role.
 
@@ -32,36 +39,38 @@ Bump `<ROLE>_TOKEN_VERSION` to sign out everyone with that role.
 | --- | --- | --- | --- |
 | POST | `/login` | anyone | `{ password }` → `{ role, token }`; 60/min/IP |
 | GET | `/me` | anyone | current role |
-| GET | `/bar` | public | name, description, image, `open` |
+| GET | `/bar` | public | `name`, `subtitle`, `description`, `open` |
 | GET | `/menu` | public | tonight's menu: the live party's (see "Party menus"), else BA's; each cocktail filtered by role |
 | GET | `/cocktails` | public | `q`, `ingredient`, `tag`/`glass`/`method`/`collection` (numeric ids), `in_stock`, `sort`, `page`; 24 per page |
-| GET | `/cocktails/:slug` | public | filtered by role; spec roles also get `dilution_percentage` from the BA method (batch calculator) |
+| GET | `/cocktails/:slug` | public | filtered by role; spec roles also get `dilution_percentage` from the BA method (batch calculator), as on every route that returns cocktails |
 | GET | `/featured` | public | the drink of the week, or null; see "Drink of the week" |
 | GET | `/song-art/:code` | whoever has the code (signed-in people get it) | cover of the song playing now; see "Now playing" |
 | POST | `/bar/open`, `/bar/close` | staff, owner | ordering only works while open |
 | POST | `/queue/ticket` | staff, owner | `{ ticket, expires_in: 30 }`: one-time ticket for `/queue/ws` |
 | GET | `/queue/ws?ticket=` | ticket holder | WebSocket upgrade; see "Realtime queue" |
 | GET | `/push/key` | public | `{ key }`: VAPID public key (503 if push is not configured) |
-| POST | `/push/subscribe` | any signed-in role | body is `PushSubscription.toJSON()`; up to 5 devices per session; 503 if not configured |
+| POST | `/push/subscribe` | any signed-in role | body is `PushSubscription.toJSON()`; up to 5 devices per session and 10 per tab; 503 if not configured |
 | DELETE | `/push/subscribe` | any signed-in role | `{ endpoint }` removes that device; no body removes all of this session's devices |
-| GET | `/photos/:slug/:imageId[/thumb]` | public | cocktail photo (full size or BA's ~400px webp thumb); see "Cocktail photos" |
+| GET | `/photos/:slug/:imageId-:version[/thumb]` | public | cocktail photo (full size or BA's ~400px webp thumb); see "Cocktail photos" |
 
-`GET /bar` also returns the POS v2 bar-night state (`night_id`, `paused`, `pause_message`, `eighty_six`) and the live
-`party` (or null), and
+`GET /bar` also returns the POS v2 bar-night state (`night_id`, `opened_at`, `paused`, `pause_message`, `eighty_six`)
+and the live `party` (or null), and
 every cocktail in `GET /menu` carries `eighty_six: boolean`. `POST /push/subscribe` with an `X-Tab-Key` header
 binds the subscription to that tab (it then outlives the login, 30 days). The staff-only endpoints above
 (`/bar/open`, `/bar/close`, `/queue`, `/queue/ticket`) answer 401 when not signed in and 403 when signed in without a
 staff role (so the site does not treat a guest's login as dead).
 
 Rate limits are sized for a house party where every guest shares one home IP: per IP `LOGIN_LIMITER` 60/min,
-`TAB_LIMITER` 30/min, `ORDER_IP_LIMITER` 60/min, `PIN_LIMITER` 20/min (also per tab for PIN changes); per tab
-`ORDER_LIMITER` 6/min (also per login for PIN recovery). PINs are PBKDF2-SHA256, 20k iterations, stored as
+`TAB_LIMITER` 30/min, `ORDER_IP_LIMITER` 60/min (it only holds back guests the bar has not served yet, see "Abuse
+limits"), `PIN_LIMITER` 20/min (also per tab for PIN changes); per tab `ORDER_LIMITER` 6/min (also per login for PIN
+recovery). The creator has its own, see "Cocktail creator". PINs are PBKDF2-SHA256, 20k iterations, stored as
 `pbkdf2$<iterations>$<hex>` (a bare hex hash is read as the earlier 100k format); the wrong-PIN locks (see "Abuse
 limits") are what protects a 4-digit PIN.
 
 ## POS v2 (tabs, rounds, custom requests)
 
-The full contract (shapes, codes, status names) is `pos-api-contract.md` in the project files; this is the map.
+The exact shapes, codes and status names are in `src/pos.ts`, `src/pos-routes.ts` and `src/tabs.ts`, and in
+`src/lib/pos-types.ts` in the site's repo. This section is the map.
 All POS responses are `Cache-Control: no-store`; errors are `{ error, code, ... }`.
 **[tab]** = signed in + `X-Tab-Key` (missing/unknown: 401 `tab_required`, banned: 403 `tab_banned`).
 
@@ -69,7 +78,7 @@ All POS responses are `Cache-Control: no-store`; errors are `{ error, code, ... 
 | --- | --- | --- | --- |
 | POST | `/tabs` | signed in | `{ name, pin? }` -> 201 `{ tab, tab_key }`; `TAB_LIMITER` per IP |
 | GET / PATCH | `/tabs/me` | [tab] | PATCH `{ name?, pin?: "1234" \| null }`; setting a PIN is limited per tab (`PIN_LIMITER`) |
-| POST | `/tabs/recover` | signed in | `{ code, pin }` -> new key; 401 `bad_pin`; too many wrong PINs -> 429 `locked` (the message says for how long; see "Abuse limits"); `PIN_LIMITER` per IP |
+| POST | `/tabs/recover` | signed in | `{ code, pin }` -> new key; 401 `bad_pin`; too many wrong PINs -> 429 `locked` (the message says for how long; see "Abuse limits"); `ORDER_LIMITER` per login and `PIN_LIMITER` per IP |
 | POST | `/tabs/me/forget` | [tab] | optional `{ endpoint }`; drops this device's key, that push subscription, and the tab's subscriptions made by this login |
 | GET | `/tabs/me/receipt?night=<id>\|all` | [tab] | joke receipt, always $0.00 due |
 | GET | `/tabs?q=` | owner | last 200 tabs by activity |
@@ -99,7 +108,8 @@ bar open (409 `closed`); not paused (409 `paused`); `ORDER_LIMITER` per tab and,
 `rate_limited`); every menu slug on tonight's menu and not 86'd (409 `unavailable` with `items`/`names`, whole round
 rejected); every drink option still offered (409 `option_unavailable`, same extras); at most 1 open custom per tab (409 `custom_limit`); at most 8 open items per tab, staff/owner exempt (429
 `too_many_open`). The insert itself re-checks open/paused/86/limits in SQL, so a race between the checks and the write
-cannot slip through. Customs never need Bar Assistant, so they work while the homelab is down.
+cannot slip through. Customs never need Bar Assistant, so they work while the homelab is down. If the owner merges the
+tab into another one while a round is on its way, the round lands on that tab. If the tab was deleted, the answer is 401 `tab_required`.
 
 **Status changes are race-safe.** Each write is `UPDATE ... WHERE id = ? AND status = ? AND version = ?` in one D1
 batch with its `item_events` audit row (inserted under the same condition), so two bartenders tapping at once, or a
@@ -113,7 +123,8 @@ open/pause/86 action in the last 4 h is closed and its leftovers cancelled
 
 **Realtime events** on the QueueHub socket (in addition to `bar.opened`, `bar.closed`):
 `round.created {round}`, `item.updated {item, round_id}`, `round.updated {round}`, `bar.updated {bar}`,
-`tab.updated {tab_id}` (rename/ban/merge/delete), `stock.updated {low}`. Unknown types mean "refetch".
+`tab.updated {tab_id}` (rename/ban/merge/delete), `stock.updated {low}`, `queue.refresh {reason, count}` (more than 50
+Ready items auto-completed at once). Unknown types and `queue.refresh` mean "refetch".
 
 **ntfy:** one message per round, e.g. `Mike #K7QD: 2x Paloma, Custom (smoky, strong)` plus `avoid:` and `note:`
 lines. Rounds with a custom request get `Priority: high` and the `sparkles` tag; others `default`. When rounds come in
@@ -122,11 +133,22 @@ faster than the phone should buzz, some are named together in one message: see "
 **Web Push** to every subscription bound to the tab (none for banned tabs) when an item becomes `ready`, `declined`,
 `needs_reply` (with the question) or is `cancelled` by staff (a guest's own cancel is not pushed). Closing the bar
 with leftovers cancelled (by staff or the idle auto-close) sends one push per tab: "Bar closed - sorry, that one
-didn't get made". Payload: `{ type: "item.status", title, body, url: "/orders", item: { id, round_id, status,
-status_reason, cocktail_name, made_name, custom } }`, `Topic` = item id.
+didn't get made" ("those didn't get made", with the number of drinks in the title, when there were several). Payload:
+`{ type: "item.status", title, body, url: "/orders", item: { id, round_id, status, status_reason, cocktail_name, made_name,
+custom } }`, `Topic` = item id. In the bar-closed push `item` is one of the cancelled drinks and `Topic` is `closed-<tab id>`.
 
-Responses with specs are `private, no-store`; public ones are cacheable. If Bar Assistant is down,
-`/menu`, `/bar` and the first page of `/cocktails` fall back to the last good copy in KV.
+Responses with specs are `private, no-store`; public ones are cacheable. Whatever a route does not mark as cacheable, such
+as the login or an error, goes out as `no-store`.
+
+If Bar Assistant is down, `/menu`, `/bar` and `/cocktails` without parameters fall back to the last good copy in KV (kept for
+7 days). `/bar` only takes the bar's name and blurb from there, so without a copy it still answers, with `name: null`.
+The site's library page always sends `sort`, so there is no such copy for it.
+Reads give up after 6 seconds, and after a time-out the saved copies are used right away for 30 seconds. A library search
+and a drink page have no saved copy, so they get 14 seconds in all, a little less than the 15 the site waits (`BA_TIMING` in `src/ba.ts`).
+
+Every answer except the WebSocket upgrade carries `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer` and a
+Content Security Policy (`src/security.ts`), so an answer opened as a page can't load anything or be shown in a frame. Photos
+and song covers have their own policy, set in `src/photos.ts`.
 
 ### Drink options
 
@@ -149,7 +171,9 @@ A guest can ask for a menu drink less sweet, stronger or lighter, or with anothe
   `cocktail_id: "*"` switches the whole menu, which is the quickest way out if options get in the way on a busy night.
 - **Bottles:** `GET /options` also has `bottles: [{ id, name, kind, on }]`, every base spirit in stock. `POST /options { bottle_id, on }`
   switches one on or off as a swap for every drink (migration 0015). Until the owner touches a switch, a bottle is on, except the ones in
-  `STARTS_OFF`: overproof ones and a few for sipping.
+  `STARTS_OFF`: overproof ones and a few for sipping. A bottle that is in Bar Assistant twice, with the same words in another order,
+  follows its twin: switched off under one name it is off under both, and switching on either one brings it back. A finished one
+  leaves the swaps under both names too, unless there is a bottle under the other name that isn't finished.
 - The shelf is read from Bar Assistant at most every 5 minutes and kept in KV. Trouble there only hides swaps, never the menu.
 
 Deploy order: migrations 0009 and 0015, then the Worker, then the site. Going back to an earlier Worker is safe: it ignores the column and
@@ -157,17 +181,19 @@ tables it doesn't know.
 
 ## Cocktail photos
 
-Cocktail JSON carries `image` and `thumb` as same-origin paths (`/api/v2/photos/<slug>/<imageId>[/thumb]`)
+Cocktail JSON carries `image` and `thumb` as same-origin paths (`/api/v2/photos/<slug>/<imageId>-<version>[/thumb]`)
 plus `placeholder` (Bar Assistant's ThumbHash). The Bar Assistant URL never reaches the browser.
 
 - **Allowlist:** a photo is fetched from Bar Assistant only if the image belongs to a cocktail in `BA_BAR`.
   BA's cocktail detail route returns cocktails from every bar the token's user is in, so bar membership is
   confirmed with the bar-scoped list endpoint (`filter[id]`). The same check now guards `/cocktails/:slug`.
 - **Caching:** edge cache (1 day) -> R2 bucket `streeter-photos` -> Bar Assistant. Browsers get
-  `max-age=1y, immutable` because a new photo gets a new image id, so a new URL.
+  `max-age=1y, immutable` because a new photo gets a new URL: `<version>` is a hash of its file path and ThumbHash (Bar
+  Assistant keeps the image id when a photo is replaced). Without the right version the answer is 404.
 - **Homelab down:** photos already in R2 keep working. A cron (every 6 h) copies every public photo into R2
   (within a 40-subrequest budget per run; a photo that fails is skipped for 24 h so it can't starve the rest) and deletes copies of cocktails or images that left the bar. It never deletes
-  when the cocktail list could not be read in full.
+  when the cocktail list could not be read in full, when it came back without photos, or when it would delete more than
+  half of the copies (with 8 or more).
 - **Rate limit:** requests that miss the edge cache and R2 (so would reach the homelab) are limited to 120/min per IP (`PHOTO_LIMITER`).
 - **Safety:** upstream URLs are only ever on the `BA_URL` host, redirects are not followed, bodies are capped
   at 10 MB, and the type is taken from the file's magic bytes (JPEG, PNG, WebP, GIF, AVIF; never SVG/HTML).
@@ -200,14 +226,14 @@ Server to client messages (JSON text frames):
 Round and item events are listed under "POS v2" above. `at` is an ISO timestamp.
 Ignore unknown types so new ones can be added later.
 
-Client to server: only `{"type":"ping"}`, answered with `{"type":"pong"}`. Send it every 30 s; if no pong
+Client to server: only `{"type":"ping"}`, answered with `{"type":"pong"}`. Send it every 25 s, like the site; if no pong
 arrives within 10 s, close and reconnect. Everything else is ignored: all changes go through the HTTP API.
 
 Close codes: `4001` means the staff session behind the ticket expired: sign in again. Any other close:
-reconnect with backoff (1 s, 2 s, 4 s ... up to 30 s) and a new ticket.
+reconnect with backoff (2 s, 4 s, 8 s ... up to 60 s) and a new ticket.
 
 **Always keep polling as a fallback.** While the socket is not open, poll `/queue` every 5 s as before;
-stop polling once it is open again.
+stop polling once it is open again (the site slows down to every 30 s instead, as a safety net).
 
 Example client:
 
@@ -237,7 +263,7 @@ function connectQueue(token, onEvent, onState) {
       pingTimer = setInterval(() => {
         ws.send('{"type":"ping"}');
         pongTimer = setTimeout(() => ws.close(), 10000);
-      }, 30000);
+      }, 25000);
     };
     ws.onmessage = e => {
       const msg = JSON.parse(e.data);
@@ -254,7 +280,7 @@ function connectQueue(token, onEvent, onState) {
   function reconnect() {
     if (stopped) return;
     startPolling();
-    setTimeout(open, Math.min(30000, 1000 * 2 ** retry++));
+    setTimeout(open, Math.min(60000, 2000 * 2 ** retry++));
   }
 
   open();
@@ -271,16 +297,19 @@ sockets that are already open (they end at the token's original expiry, at most 
 
 ## Notifications
 
-**ntfy (new order alert to the owner).** When `NTFY_URL` is set, new orders are POSTed there (in a rush
-several can share one message, see "Abuse limits"):
-title `New round`, body like `Al #K7QD: 2x Final Ward (less sweet)`, tag `cocktail` (more under "POS v2").
+**ntfy (new order alert to the owner).** When `NTFY_URL` is set, every new round is POSTed there (in a rush several can
+share one message, see "Abuse limits"):
+title `New round`, body like `Al #K7QD: 2x Final Ward (less sweet)`, priority `default`, tag `cocktail`.
+A round with a custom request has the title `New round - custom request`, priority `high` and the extra tag `sparkles`.
 Unset `NTFY_URL` turns it off. ntfy.sh limits senders by IP address and Workers share theirs with other Cloudflare
 customers, so `src/alerts.ts` first sends the alert through the homelab (`POST /v1/alerts` on the creator service,
 which posts to ntfy from the home connection), then straight to ntfy if that fails, then both once more. If that fails
 too, the 5-minute cron names the round in a "More rounds waiting" message as soon as one gets through, for up to 6 hours
-(see "Abuse limits"). With `ALERT_LIMITS = "off"`, or if D1 has trouble, the alert waits in KV for 30 minutes instead,
-and a late one says how old it is. Failures are logged (Workers Logs) and never affect the order. The home route needs `CREATOR_URL`, `CREATOR_TOKEN` and `NTFY_URL` in the
-creator's `.env`; without them every alert goes straight to ntfy.
+(see "Abuse limits"). With `ALERT_LIMITS = "off"`, or if D1 has trouble, the alert waits in KV for 30 minutes instead.
+The cron sends at most 12 of those per run, to stay under Cloudflare's 50 outside calls, and each says how old it is.
+Failures are logged (Workers Logs) and never affect the order. The home route needs `CREATOR_URL`, `CREATOR_TOKEN`, the two
+`CREATOR_ACCESS_CLIENT_*` secrets (the creator is behind Cloudflare Access) and `NTFY_URL` in the creator's `.env`; without
+them every alert goes straight to ntfy.
 
 **Web Push (guest's phone).** The site's service worker subscribes with the VAPID key from `/push/key` and
 sends the subscription to `POST /push/subscribe` with its `X-Tab-Key`. What is sent, and when, is under POS v2.
@@ -292,13 +321,13 @@ and tested against the RFC 8291 test vector. On iPhone, Web Push only works afte
 
 ## Cocktail creator
 
-Guests and up describe a drink ("elevated, uses yuzu, New Year's Eve") and the homelab creator service
-(repo Sticctape/Cocktail-Creator, `CREATOR_URL`, behind a Cloudflare Access service token) designs one riff on
-a book recipe and cites the parent. This Worker is its only client.
+Guests and up describe a drink ("elevated, uses yuzu, New Year's Eve") and the creator service on the homelab
+(`CREATOR_URL`, behind a Cloudflare Access service token) designs one riff on a book recipe and cites the parent. This
+Worker is its only client.
 
 | Route | Who | What |
 |---|---|---|
-| `POST /creator/creations` `{brief, mode: shelf\|dream, provider?}` | guest with a tab, friend+ | 202 `{id, status, queue_position, mode, note}`. Shelf mode sends Bar Assistant's in-stock ingredients (cached 10 min); if that list is empty it falls back to dream mode and says so in `note`. Only the owner may set `provider`. |
+| `POST /creator/creations` `{brief, mode: shelf\|dream, kind?: create\|find, provider?}` | guest with a tab, friend+ | 202 `{id, kind, status, queue_position, mode, note}`. Shelf mode sends Bar Assistant's in-stock ingredients (cached 10 min); if that list is empty it falls back to dream mode and says so in `note`. Only the owner may set `provider`. |
 | `GET /creator/creations` | same | your own creations (by tab, else by login) |
 | `GET /creator/creations/:id` | requester or owner | poll: `status` queued/working/done/failed, `progress` steps, `drink` when done. Owner gets the full record (cost, model, warnings). |
 | `GET /creator/gallery` | anyone | owner-approved creations. Public: name, description, ingredient names, glass, parent + citation. Friends+: full spec. Never the guest's brief or name. |
@@ -311,9 +340,10 @@ a book recipe and cites the parent. This Worker is its only client.
 by the model) and `note`. Finds never reach the review board or gallery and have their own daily limit (3x).
 
 Daily limits per requester (guest 3, friend 10, staff 20, owner unlimited) and the queue cap live in the
-creator service. Here, `CREATOR_LIMITER` adds 4 starts per minute per requester and `CREATOR_IP_LIMITER` 20 per minute
-per IP, and guests the bar has not served yet share one pool of tries (429 `new_guest_limit`, see "Abuse limits").
-All routes return 503 when the creator isn't configured.
+creator service. Here `CREATOR_LIMITER` adds 4 starts per minute per requester (tab, else login). Guests the bar has not
+served yet are also held to `CREATOR_IP_LIMITER`, 20 per minute per IP, and share one pool of tries (429 `new_guest_limit`,
+see "Abuse limits"). The owner skips all of these, and a brief that is too short or too long doesn't count. All routes
+return 503 when the creator isn't configured.
 
 Setup:
 ```
@@ -365,7 +395,7 @@ back. One it does not answer in time holds its place for the 10 minutes and does
 does not count toward any of these. One login gets 6 tries a minute, so it cannot use up the 20 a minute per IP.
 
 **Turning one off.** Set the var in `wrangler.toml` and run `npm run deploy`. For right now, change it in the Cloudflare
-dashboard (Workers, streeter-api, Settings, Variables), but the next deploy puts back what `wrangler.toml` says.
+dashboard (Workers & Pages, `streeter-api`, Settings, Variables and Secrets), but the next deploy puts back what `wrangler.toml` says.
 
 | Var | "off" means |
 | --- | --- |
@@ -424,8 +454,8 @@ because `/bar` and `/menu` read the new table. Then deploy the site.
 ## Drink of the week
 
 The featured spot on the site's home page, queued ahead of time on `/featured/` and stored in D1 (`featured`, migration
-0011). A drink runs for 7 days from its start date, or until the next one starts. Days change at midnight in Grand Rapids
-(`BAR_TIME_ZONE` in `src/featured.ts`). When nothing is running the spot is empty and the site hides it.
+0011). A drink runs for 7 days from its start date, or until the next one starts. Days change at midnight Detroit time
+(`BAR_TIME_ZONE` in `src/dates.ts`). When nothing is running the spot is empty and the site hides it.
 
 | Method | Path | Who | Notes |
 | --- | --- | --- | --- |
@@ -454,7 +484,7 @@ is, unopened spares and a photo. Bar Assistant still decides which ingredients a
 | GET | `/bottles` | owner | `{ bottles, stock_checked, can_mark, ba_url }` |
 | GET | `/bottles/ingredients` | owner | what a bottle can link to: `{ ingredients: [{ id, name }] }` |
 | POST | `/bottles` | owner | `{ brand, name, kind, size_ml, level?, style?, abv?, spares?, listed?, ingredient_id?, price_cents?, bought_on?, upc?, notes?, target? }` -> 201 `{ bottle }` |
-| PATCH | `/bottles/:id` | owner | `{ version, ...fields }`; 409 `stale`. Correcting the size keeps the fill |
+| PATCH | `/bottles/:id` | owner | `{ version, ...fields }`; 409 `stale`. Correcting the size keeps the fill and rescales the pours already counted for that bottle. It is not a recount |
 | DELETE | `/bottles/:id` | owner | takes its photo along |
 | POST | `/bottles/:id/level` | owner | `{ level }` in quarters 0-4, `{ confirm: true }` when the countdown's level looks right (409 `not_counted`), or `{ open_spare: true }` on an empty bottle (409 `no_spare`) |
 | POST | `/bottles/:id/stock` | owner | `{ in_stock }`: changes the linked ingredient in Bar Assistant |
@@ -485,7 +515,8 @@ to Making or New returns them. Picked up, reopened, declined or cancelled after 
 - **Once per drink:** `stock_moves` holds what each drink took and `items.poured` the recipe it was counted for. Every write is
   one transaction guarded by the drink's version, so double taps and retries can't pour twice.
 - **Never in the way:** it runs after the status change was answered. If Bar Assistant is down and there is no copy of the
-  recipe, or the bar was closed with "complete", the 5-minute cron counts the drink later (up to a day, 3 per run).
+  recipe, or the bar was closed with "complete", the 5-minute cron counts the drink later (up to a day, 3 per run). That
+  includes a drink that was made and then declined before it was counted, and one that was counted for the wrong recipe.
 - **A person wins:** setting or confirming a level starts over from there. Drinks poured before that no longer touch the bottle.
 - `pours` on an owner's bottle is how many drinks came out since it was last counted. `low` on the staff queue lists what was
   poured tonight and is down to 60 ml or less over all its bottles: `[{ name, empty }]`. Guests never get either.
@@ -501,15 +532,17 @@ Which bottle adds the most cocktails, for the site's `/next-bottle/`. Two lists 
 
 | Method | Path | Who | Notes |
 | --- | --- | --- | --- |
-| GET | `/unlocks` | owner | `source=ours\|books`, `types=spirit,liqueur,wine,bitters,other`, `groceries=1`. `{ makeable_now, drinks_total, singles, pairs, next_three, hidden, bottles, stale, as_of, ... }` |
-| GET | `/unlocks/what-if` | owner | `bottle`, `groceries=1`. `{ ours, books, books_offline }`; a side is null when it doesn't know the bottle |
+| GET | `/unlocks` | owner | `source=ours\|books`, `types=spirit,liqueur,wine,bitters,other`, `groceries=1`. `{ makeable_now, drinks_total, singles, pairs, next_three, hidden, bottles, stale, as_of, ... }`, and with `ours` also `recipes_unread` |
+| GET | `/unlocks/what-if` | owner | `bottle`, `groceries=1`. `{ ours, books, books_offline, recipes_unread }`; a side is null when it doesn't know the bottle |
 | POST | `/unlocks/hidden` | owner | `{ source, key, label, hidden }`: stop or resume suggesting a bottle, per list |
 | GET | `/unlocks/bring` | friend, staff, owner | up to five bottles, our recipes first, topped up from the books. Guests get 403 |
 
 - **Why not Bar Assistant's `/recommend`:** it counts every cocktail that uses an ingredient, even with three others
   missing, and our read-only token can't call it. The engine follows Bar Assistant's own "can we make it" rules
   (substitutes, more specific bottles, things made from parts), so buying a bottle unlocks exactly what was promised.
-- **Substitutes** are only on a cocktail's own page, so drinks we can't make are read once and kept in KV until edited.
+- **Substitutes** are only on a cocktail's own page, so drinks we can't make are read once and kept in KV until edited. One
+  visit reads as many as fit under Cloudflare's 50 outside calls and the next visit goes on from there. `recipes_unread` says how
+  many are left; until they are read, those drinks count without their substitutes.
 - **Books** answers are kept 6 hours per shelf and filter, so a changed shelf asks again. When the homelab is down the
   last answer for that filter comes back with `stale: true`, or 503 `books_offline`. `ours` works either way.
 - `groceries=1` counts a drink that also needs juice, dairy or herbs, and lists those in `pick_up`.
@@ -534,7 +567,8 @@ What to buy for the bar, for the site's `/shopping/`. Owner only, and it never n
 - **Low bottles are never stored**, they are worked out on every read (`shortBy` in `src/bottles.ts`): below target means on
   the list, once, until the shelf is back up. The open bottle counts until it is down to a quarter; an uncounted one counts.
 - **Bought** adds unopened spares, or a full open bottle when nothing was left. A spirit, liqueur, wine or bitters without a
-  record becomes a new 750 ml bottle, off the public shelf until its details are filled in. Groceries just leave the list.
+  record becomes a new 750 ml bottle, off the public shelf until the owner switches it on there (`listed`). Groceries
+  just leave the list.
 - Every write answers with the whole list.
 
 Deploy: `npx wrangler d1 migrations apply streeter-api --remote` (0007 adds a column and two tables) before `npm run deploy`,
@@ -544,15 +578,18 @@ then the site.
 
 Once a night (10:43 UTC, `src/ratings.ts`) guests' thumbs go to Bar Assistant as the rating of one member, "Guests". Bar
 Assistant keeps one rating per member per drink, so the owner's own ratings are never touched. The site's "Top rated" sort
-uses Bar Assistant's average, so guests count there as one member. No endpoint shows votes or ratings.
+uses Bar Assistant's average, so guests count there as one member. No endpoint shows the vote counts or the rating;
+single thumbs are only on the guest's own tab, the staff queue and the owner's CSV.
 
-- **Votes:** one per guest per drink, the thumb on the last one they rated. A drink ordered "for" someone counts as that
-  person's vote. The drink that was really made gets the vote. Banned tabs don't count.
+- **Votes:** one per guest per drink: of the ones they rated, the one they finished last. A drink ordered "for" someone
+  counts as that person's vote. The drink that was really made gets the vote. Banned tabs don't count.
 - **Rating:** from 3 votes on, the share of thumbs up maps to 1 to 5 in half steps. All up is 5, half is 3, none is 1. If
-  thumbs are taken back and fewer than 3 are left, the rating is removed.
+  thumbs are taken back and fewer than 3 are left, the rating is removed, also when none are left because the tabs behind it
+  were banned or deleted. So don't rate anything by hand as "Guests": a rating without votes is gone the next night.
 - **No sync log:** each run compares with what the member has in Bar Assistant now and writes only the differences (at most
   30 a night). A failed night, or a restored Bar Assistant, fixes itself on the next run.
-- A drink deleted or renamed in Bar Assistant gets a new slug or none, so its old votes no longer count.
+- A drink renamed in Bar Assistant gets a new slug and starts over: its old votes no longer count, and it has no guest rating
+  until three guests have rated it again.
 
 Setup: in Bar Assistant, make a user "Guests" a member of bar 1 with the role **Guest**, which can rate but not add or change
 recipes. Create a token for it with `cocktails.read` and `cocktails.write` (the ability Bar Assistant asks for to rate), then
@@ -561,15 +598,17 @@ recipes. Create a token for it with `cocktails.read` and `cocktails.write` (the 
 ## Now playing
 
 `GET /bar` carries `now_playing`: `{ title, artists, album, art, url }`, the song on the owner's Spotify while the bar is
-open, or null (closed, paused, an ad, a podcast, a local file, not connected). Only signed-in people get it, any role; for
-everyone else the field isn't there. The site shows it on `/menu/` and `/queue/`;
+open, or null (bar closed, music paused, an ad, a podcast, a local file, not connected). Only signed-in
+people get it, any role; for everyone else the field isn't there. The site shows it on `/menu/` and `/queue/`;
 the owner connects Spotify on `/now-playing/`. Code: `src/spotify.ts`; state: the one row in D1 `spotify` (migration 0014).
 
 - `/bar` never waits for Spotify. It sends the last answer and refreshes it afterwards. All requests together ask Spotify
-  at most every 15 seconds, and only while the bar is open. If Spotify is down the song stays up until it should be over.
-- Guests' phones never talk to Spotify: the cover comes through `/song-art/`, which only serves the song playing now. An
-  `<img>` can't send a login, so the address holds a code made with `JWT_SECRET` instead of Spotify's public image id.
-  Nobody signed out can guess it, or test whether a song they have in mind is playing.
+  at most every 15 seconds, and only while the bar is open or the owner has `/now-playing/` open. If Spotify is
+  down the song stays up until it should be over.
+- Guests' phones never talk to Spotify: the cover comes through `/song-art/`, which only serves the song playing now
+  (one it served before can stay in the edge cache for a day). An `<img>` can't send a login, so the address holds a
+  code made with `JWT_SECRET` instead of Spotify's public image id, so nobody can work it out from a song. The code of a cover
+  stays the same, though: somebody who was signed in once and kept an address can still tell whether that album is playing now.
 - The only permission is `user-read-currently-playing`. Playlists, devices and account details are never read or stored.
 - Spotify ends every approval after 180 days. The owner page shows the date; pressing Renew there starts a new 180 days.
 - Spotify's terms: show their logo and link the song to Spotify. Keep both if you change how it looks.
@@ -586,7 +625,7 @@ Set up once:
 1. In the [Spotify dashboard](https://developer.spotify.com/dashboard) (needs Premium), create an app with the redirect URI
    `https://streeter.cc/now-playing/` (the first entry of `ALLOWED_ORIGINS` plus `/now-playing/`, exactly).
 2. `npx wrangler secret put SPOTIFY_CLIENT_ID` and `npx wrangler secret put SPOTIFY_CLIENT_SECRET`.
-3. Open `/now-playing/` as the owner and press Connect.
+3. Open `/now-playing/` as the owner and press Connect Spotify.
 
 Deploy: apply migration 0014 (it only adds a table) before `npm run deploy`, then the site.
 
@@ -613,10 +652,10 @@ Deploy: apply migration 0014 (it only adds a table) before `npm run deploy`, the
 
 ### Enable ntfy alerts (optional)
 
-1. Install the ntfy app on your phone and subscribe to a topic with a long random name (for example
-   `streeters-7f3k9q`) on your ntfy server, or on `https://ntfy.sh` if you do not run your own.
+1. Install the ntfy app on your phone and subscribe to a topic with a long random name
+   nobody could guess on your ntfy server, or on `https://ntfy.sh` if you do not run your own.
 2. Store the full topic URL as a secret (not in `wrangler.toml`: this repo is public and anyone who knows a
-   ntfy.sh topic name can read it): `npx wrangler secret put NTFY_URL`, then paste e.g. `https://ntfy.sh/streeters-7f3k9q`.
+   ntfy.sh topic name can read it): `npx wrangler secret put NTFY_URL`, then paste e.g. `https://ntfy.sh/<topic>`.
 3. If your ntfy server requires login, create an access token there (`ntfy token add <user>` or the web UI,
    Account > Access tokens) and run `npx wrangler secret put NTFY_TOKEN`.
 4. `npm run deploy`, open the bar, place a test order, and check the alert arrives.
@@ -626,7 +665,8 @@ Deploy: apply migration 0014 (it only adds a table) before `npm run deploy`, the
 1. In Bar Assistant, sign in as a user who is an **admin or general member of the draft bar** (bar 2, "Bar Back"),
    and create a personal access token with `cocktails.write` and `cocktails.read`.
 2. `npx wrangler secret put BA_WRITE_TOKEN`. `BA_DRAFT_BAR` (default `"2"`) is a var in `wrangler.toml`.
-3. The Worker calls `POST /api/cocktails` with `Bar-Assistant-Bar-Id: 2`, `name`, `instructions` (a placeholder,
+3. The Worker calls `POST /api/cocktails` with `Bar-Assistant-Bar-Id: 2`, `name` (what was saved under "What I made", else
+   `Custom for <tab name> <date> #<item id>`, where the item id keeps the name unique), `instructions` (a placeholder,
    BA requires it), `description` (the request and the chat) and no ingredients (BA allows none), then reads the new
    cocktail's id from the `Location` slug. Without the secret the endpoint answers 503 `not_configured`.
 4. If the create call fails in a way that may still have created the cocktail (network error, 5xx, redirect,
@@ -655,7 +695,8 @@ Deploy: apply migration 0014 (it only adds a table) before `npm run deploy`, the
 2. `npm run deploy`. This also adds the `*/5 * * * *` cron and the `TAB_LIMITER` (2005) / `PIN_LIMITER` (2006) rate limits.
 3. Optional: `npx wrangler secret put BA_WRITE_TOKEN` (see above).
 4. `STAFF_PASSWORD=... CUSTOMER_PASSWORD=... node scripts/smoke.mjs` (non-destructive POS checks), and with the
-   bar open `CUSTOMER_PASSWORD=... OWNER_PASSWORD=... node scripts/smoke.mjs --pos` for one round trip.
+   bar open `CUSTOMER_PASSWORD=... OWNER_PASSWORD=... node scripts/smoke.mjs --pos` for one round trip. Windows PowerShell
+   needs these written differently, see "Smoke test after a deploy".
 
 ### Migration 0004 (one open night, PIN cap per IP)
 
@@ -680,8 +721,16 @@ a phone alert are not (they are in the queue). With `CUSTOMER_PASSWORD` set, `sc
 `scripts/smoke.mjs` checks the live API and prints each check as it runs (Node.js 22+, no install needed):
 
 ```bash
-node scripts/smoke.mjs                                    # public: bar, menu, list, detail, no spec leaks, bad password, CORS
+node scripts/smoke.mjs                                    # public: bar, menu, list, detail, photos, no spec leaks, owner-only routes closed, bad password, CORS
 STAFF_PASSWORD=... FRIEND_PASSWORD=... node scripts/smoke.mjs   # + friend sees specs, staff queue, live WebSocket
+CUSTOMER_PASSWORD=... node scripts/smoke.mjs              # + guest login, and that migration 0016 is there
+```
+
+Lines that start with `NAME=...` are for bash. In Windows PowerShell set the values first, then run the script, and close the
+window afterwards so the passwords don't stay set:
+
+```powershell
+$env:STAFF_PASSWORD='...'; $env:FRIEND_PASSWORD='...'; $env:CUSTOMER_PASSWORD='...'; node scripts/smoke.mjs
 ```
 
 Set `API_BASE` to test somewhere else (for example `API_BASE=http://127.0.0.1:8787/api/v2` against `npm run dev`).
