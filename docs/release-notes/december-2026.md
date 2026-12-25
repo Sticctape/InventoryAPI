@@ -161,7 +161,7 @@ Orders, tabs, bottles and the shopping list stay as they are. A rollback was nev
 
 ### Tested and not tested
 
-- All 442 unit tests pass on the merged code. All 78 browser tests passed on GitHub on 2026-12-25, with the merged API and the merged site
+- All 453 unit tests pass on the merged code. All 78 browser tests passed on GitHub on 2026-12-25, with the merged API and the merged site
   together. They use Chromium and a made-up Bar Assistant.
 - A pretend New Year's Eve with 40 guests on one address and a rush at midnight: all 181 rounds got into the queue, 88% rang the phone at
   once, and none waited more than 4 minutes. With somebody sending a round from a new tab every minute on top, 57% rang at once and none
