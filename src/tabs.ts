@@ -113,20 +113,22 @@ export async function pinMatches(tab: TabRow | null, pin: string): Promise<boole
   return timingSafeEqual(got, want);
 }
 
+// Phones ask for this every 5 seconds and D1 bills every row it looks at. So one guest's drinks are counted from that
+// guest's own: the "+" rules out the night index, which would read every drink of the night.
 export async function drinksTonight(env: Env, tabIds: string[]): Promise<Map<string, number>> {
-  const out = new Map<string, number>();
-  if (!tabIds.length) return out;
+  if (!tabIds.length) return new Map();
   const night = await env.DB.prepare('SELECT id FROM bar_sessions WHERE closed_at IS NULL ORDER BY opened_at DESC LIMIT 1').first<{ id: string }>();
-  if (!night) return out;
-  for (let i = 0; i < tabIds.length; i += 90) {
-    const chunk = tabIds.slice(i, i + 90);
-    const rows = (await env.DB.prepare(
-      `SELECT tab_id, COUNT(*) AS n FROM items WHERE night_id = ? AND status NOT IN ('declined','cancelled')
-       AND tab_id IN (${chunk.map(() => '?').join(',')}) GROUP BY tab_id`,
-    ).bind(night.id, ...chunk).all<{ tab_id: string; n: number }>()).results;
-    for (const r of rows) out.set(r.tab_id, r.n);
+  if (!night) return new Map();
+  if (tabIds.length === 1) {
+    const mine = await env.DB.prepare(
+      "SELECT COUNT(*) AS n FROM items WHERE tab_id = ? AND +night_id = ? AND status NOT IN ('declined','cancelled')",
+    ).bind(tabIds[0], night.id).first<{ n: number }>();
+    return new Map([[tabIds[0]!, mine?.n ?? 0]]);
   }
-  return out;
+  const all = (await env.DB.prepare(
+    "SELECT tab_id, COUNT(*) AS n FROM items WHERE night_id = ? AND status NOT IN ('declined','cancelled') GROUP BY tab_id",
+  ).bind(night.id).all<{ tab_id: string; n: number }>()).results;
+  return new Map(all.map(r => [r.tab_id, r.n]));
 }
 
 export function publicTab(t: TabRow, drinks = 0): Tab {
