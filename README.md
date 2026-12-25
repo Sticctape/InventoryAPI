@@ -61,8 +61,9 @@ binds the subscription to that tab (it then outlives the login, 30 days). The st
 staff role (so the site does not treat a guest's login as dead).
 
 Rate limits are sized for a house party where every guest shares one home IP: per IP `LOGIN_LIMITER` 60/min,
-`TAB_LIMITER` 30/min, `ORDER_IP_LIMITER` 60/min, `PIN_LIMITER` 20/min (also per tab for PIN changes); per tab
-`ORDER_LIMITER` 6/min (also per login for PIN recovery). PINs are PBKDF2-SHA256, 20k iterations, stored as
+`TAB_LIMITER` 30/min, `ORDER_IP_LIMITER` 60/min (it only holds back guests the bar has not served yet, see "Abuse
+limits"), `PIN_LIMITER` 20/min (also per tab for PIN changes); per tab `ORDER_LIMITER` 6/min (also per login for PIN
+recovery). The creator has its own, see "Cocktail creator". PINs are PBKDF2-SHA256, 20k iterations, stored as
 `pbkdf2$<iterations>$<hex>` (a bare hex hash is read as the earlier 100k format); the wrong-PIN locks (see "Abuse
 limits") are what protects a 4-digit PIN.
 
@@ -77,7 +78,7 @@ All POS responses are `Cache-Control: no-store`; errors are `{ error, code, ... 
 | --- | --- | --- | --- |
 | POST | `/tabs` | signed in | `{ name, pin? }` -> 201 `{ tab, tab_key }`; `TAB_LIMITER` per IP |
 | GET / PATCH | `/tabs/me` | [tab] | PATCH `{ name?, pin?: "1234" \| null }`; setting a PIN is limited per tab (`PIN_LIMITER`) |
-| POST | `/tabs/recover` | signed in | `{ code, pin }` -> new key; 401 `bad_pin`; too many wrong PINs -> 429 `locked` (the message says for how long; see "Abuse limits"); `PIN_LIMITER` per IP |
+| POST | `/tabs/recover` | signed in | `{ code, pin }` -> new key; 401 `bad_pin`; too many wrong PINs -> 429 `locked` (the message says for how long; see "Abuse limits"); `ORDER_LIMITER` per login and `PIN_LIMITER` per IP |
 | POST | `/tabs/me/forget` | [tab] | optional `{ endpoint }`; drops this device's key, that push subscription, and the tab's subscriptions made by this login |
 | GET | `/tabs/me/receipt?night=<id>\|all` | [tab] | joke receipt, always $0.00 due |
 | GET | `/tabs?q=` | owner | last 200 tabs by activity |
@@ -107,7 +108,8 @@ bar open (409 `closed`); not paused (409 `paused`); `ORDER_LIMITER` per tab and,
 `rate_limited`); every menu slug on tonight's menu and not 86'd (409 `unavailable` with `items`/`names`, whole round
 rejected); every drink option still offered (409 `option_unavailable`, same extras); at most 1 open custom per tab (409 `custom_limit`); at most 8 open items per tab, staff/owner exempt (429
 `too_many_open`). The insert itself re-checks open/paused/86/limits in SQL, so a race between the checks and the write
-cannot slip through. Customs never need Bar Assistant, so they work while the homelab is down.
+cannot slip through. Customs never need Bar Assistant, so they work while the homelab is down. If the owner merges the
+tab into another one while a round is on its way, the round lands on that tab. If the tab was deleted, the answer is 401 `tab_required`.
 
 **Status changes are race-safe.** Each write is `UPDATE ... WHERE id = ? AND status = ? AND version = ?` in one D1
 batch with its `item_events` audit row (inserted under the same condition), so two bartenders tapping at once, or a
@@ -135,8 +137,14 @@ didn't get made" ("those didn't get made", with the number of drinks in the titl
 `{ type: "item.status", title, body, url: "/orders", item: { id, round_id, status, status_reason, cocktail_name, made_name,
 custom } }`, `Topic` = item id. In the bar-closed push `item` is one of the cancelled drinks and `Topic` is `closed-<tab id>`.
 
-Responses with specs are `private, no-store`; public ones are cacheable. If Bar Assistant is down,
-`/menu`, `/bar` and the first page of `/cocktails` fall back to the last good copy in KV.
+Responses with specs are `private, no-store`; public ones are cacheable. Whatever a route does not mark as cacheable, such
+as the login or an error, goes out as `no-store`.
+
+If Bar Assistant is down, `/menu`, `/bar` and `/cocktails` without parameters fall back to the last good copy in KV (kept for
+7 days). `/bar` only takes the bar's name and blurb from there, so without a copy it still answers, with `name: null`.
+The site's library page always sends `sort`, so there is no such copy for it.
+Reads give up after 6 seconds, and after a time-out the saved copies are used right away for 30 seconds. A library search
+and a drink page have no saved copy, so they get 14 seconds in all, a little less than the 15 the site waits (`BA_TIMING` in `src/ba.ts`).
 
 Every answer except the WebSocket upgrade carries `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer` and a
 Content Security Policy (`src/security.ts`), so an answer opened as a page can't load anything or be shown in a frame. Photos
@@ -163,7 +171,9 @@ A guest can ask for a menu drink less sweet, stronger or lighter, or with anothe
   `cocktail_id: "*"` switches the whole menu, which is the quickest way out if options get in the way on a busy night.
 - **Bottles:** `GET /options` also has `bottles: [{ id, name, kind, on }]`, every base spirit in stock. `POST /options { bottle_id, on }`
   switches one on or off as a swap for every drink (migration 0015). Until the owner touches a switch, a bottle is on, except the ones in
-  `STARTS_OFF`: overproof ones and a few for sipping.
+  `STARTS_OFF`: overproof ones and a few for sipping. A bottle that is in Bar Assistant twice, with the same words in another order,
+  follows its twin: switched off under one name it is off under both, and switching on either one brings it back. A finished one
+  leaves the swaps under both names too, unless there is a bottle under the other name that isn't finished.
 - The shelf is read from Bar Assistant at most every 5 minutes and kept in KV. Trouble there only hides swaps, never the menu.
 
 Deploy order: migrations 0009 and 0015, then the Worker, then the site. Going back to an earlier Worker is safe: it ignores the column and
@@ -295,10 +305,11 @@ Unset `NTFY_URL` turns it off. ntfy.sh limits senders by IP address and Workers 
 customers, so `src/alerts.ts` first sends the alert through the homelab (`POST /v1/alerts` on the creator service,
 which posts to ntfy from the home connection), then straight to ntfy if that fails, then both once more. If that fails
 too, the 5-minute cron names the round in a "More rounds waiting" message as soon as one gets through, for up to 6 hours
-(see "Abuse limits"). With `ALERT_LIMITS = "off"`, or if D1 has trouble, the alert waits in KV for 30 minutes instead,
-and a late one says how old it is. Failures are logged (Workers Logs) and never affect the order. The home route needs `CREATOR_URL`, `CREATOR_TOKEN`, the
-two `CREATOR_ACCESS_CLIENT_*` secrets (the creator is behind Cloudflare Access) and `NTFY_URL` in the creator's `.env`;
-without them every alert goes straight to ntfy.
+(see "Abuse limits"). With `ALERT_LIMITS = "off"`, or if D1 has trouble, the alert waits in KV for 30 minutes instead.
+The cron sends at most 12 of those per run, to stay under Cloudflare's 50 outside calls, and each says how old it is.
+Failures are logged (Workers Logs) and never affect the order. The home route needs `CREATOR_URL`, `CREATOR_TOKEN`, the two
+`CREATOR_ACCESS_CLIENT_*` secrets (the creator is behind Cloudflare Access) and `NTFY_URL` in the creator's `.env`; without
+them every alert goes straight to ntfy.
 
 **Web Push (guest's phone).** The site's service worker subscribes with the VAPID key from `/push/key` and
 sends the subscription to `POST /push/subscribe` with its `X-Tab-Key`. What is sent, and when, is under POS v2.
@@ -329,10 +340,10 @@ Worker is its only client.
 by the model) and `note`. Finds never reach the review board or gallery and have their own daily limit (3x).
 
 Daily limits per requester (guest 3, friend 10, staff 20, owner unlimited) and the queue cap live in the
-creator service. Here `CREATOR_LIMITER` adds 4 starts per minute per requester (tab, else login) and `CREATOR_IP_LIMITER`
-20 per minute per IP, and guests the bar has not served yet share one pool of tries (429 `new_guest_limit`, see "Abuse
-limits"). The owner skips all of these, and a brief that is too short or too long doesn't count. All routes return 503 when
-the creator isn't configured.
+creator service. Here `CREATOR_LIMITER` adds 4 starts per minute per requester (tab, else login). Guests the bar has not
+served yet are also held to `CREATOR_IP_LIMITER`, 20 per minute per IP, and share one pool of tries (429 `new_guest_limit`,
+see "Abuse limits"). The owner skips all of these, and a brief that is too short or too long doesn't count. All routes
+return 503 when the creator isn't configured.
 
 Setup:
 ```
@@ -384,7 +395,7 @@ back. One it does not answer in time holds its place for the 10 minutes and does
 does not count toward any of these. One login gets 6 tries a minute, so it cannot use up the 20 a minute per IP.
 
 **Turning one off.** Set the var in `wrangler.toml` and run `npm run deploy`. For right now, change it in the Cloudflare
-dashboard (Workers, streeter-api, Settings, Variables), but the next deploy puts back what `wrangler.toml` says.
+dashboard (Workers & Pages, `streeter-api`, Settings, Variables and Secrets), but the next deploy puts back what `wrangler.toml` says.
 
 | Var | "off" means |
 | --- | --- |
@@ -444,7 +455,7 @@ because `/bar` and `/menu` read the new table. Then deploy the site.
 
 The featured spot on the site's home page, queued ahead of time on `/featured/` and stored in D1 (`featured`, migration
 0011). A drink runs for 7 days from its start date, or until the next one starts. Days change at midnight Detroit time
-(`BAR_TIME_ZONE` in `src/featured.ts`). When nothing is running the spot is empty and the site hides it.
+(`BAR_TIME_ZONE` in `src/dates.ts`). When nothing is running the spot is empty and the site hides it.
 
 | Method | Path | Who | Notes |
 | --- | --- | --- | --- |
@@ -473,7 +484,7 @@ is, unopened spares and a photo. Bar Assistant still decides which ingredients a
 | GET | `/bottles` | owner | `{ bottles, stock_checked, can_mark, ba_url }` |
 | GET | `/bottles/ingredients` | owner | what a bottle can link to: `{ ingredients: [{ id, name }] }` |
 | POST | `/bottles` | owner | `{ brand, name, kind, size_ml, level?, style?, abv?, spares?, listed?, ingredient_id?, price_cents?, bought_on?, upc?, notes?, target? }` -> 201 `{ bottle }` |
-| PATCH | `/bottles/:id` | owner | `{ version, ...fields }`; 409 `stale`. Correcting the size keeps the fill |
+| PATCH | `/bottles/:id` | owner | `{ version, ...fields }`; 409 `stale`. Correcting the size keeps the fill and rescales the pours already counted for that bottle. It is not a recount |
 | DELETE | `/bottles/:id` | owner | takes its photo along |
 | POST | `/bottles/:id/level` | owner | `{ level }` in quarters 0-4, `{ confirm: true }` when the countdown's level looks right (409 `not_counted`), or `{ open_spare: true }` on an empty bottle (409 `no_spare`) |
 | POST | `/bottles/:id/stock` | owner | `{ in_stock }`: changes the linked ingredient in Bar Assistant |
@@ -504,7 +515,8 @@ to Making or New returns them. Picked up, reopened, declined or cancelled after 
 - **Once per drink:** `stock_moves` holds what each drink took and `items.poured` the recipe it was counted for. Every write is
   one transaction guarded by the drink's version, so double taps and retries can't pour twice.
 - **Never in the way:** it runs after the status change was answered. If Bar Assistant is down and there is no copy of the
-  recipe, or the bar was closed with "complete", the 5-minute cron counts the drink later (up to a day, 3 per run).
+  recipe, or the bar was closed with "complete", the 5-minute cron counts the drink later (up to a day, 3 per run). That
+  includes a drink that was made and then declined before it was counted, and one that was counted for the wrong recipe.
 - **A person wins:** setting or confirming a level starts over from there. Drinks poured before that no longer touch the bottle.
 - `pours` on an owner's bottle is how many drinks came out since it was last counted. `low` on the staff queue lists what was
   poured tonight and is down to 60 ml or less over all its bottles: `[{ name, empty }]`. Guests never get either.
@@ -520,15 +532,17 @@ Which bottle adds the most cocktails, for the site's `/next-bottle/`. Two lists 
 
 | Method | Path | Who | Notes |
 | --- | --- | --- | --- |
-| GET | `/unlocks` | owner | `source=ours\|books`, `types=spirit,liqueur,wine,bitters,other`, `groceries=1`. `{ makeable_now, drinks_total, singles, pairs, next_three, hidden, bottles, stale, as_of, ... }` |
-| GET | `/unlocks/what-if` | owner | `bottle`, `groceries=1`. `{ ours, books, books_offline }`; a side is null when it doesn't know the bottle |
+| GET | `/unlocks` | owner | `source=ours\|books`, `types=spirit,liqueur,wine,bitters,other`, `groceries=1`. `{ makeable_now, drinks_total, singles, pairs, next_three, hidden, bottles, stale, as_of, ... }`, and with `ours` also `recipes_unread` |
+| GET | `/unlocks/what-if` | owner | `bottle`, `groceries=1`. `{ ours, books, books_offline, recipes_unread }`; a side is null when it doesn't know the bottle |
 | POST | `/unlocks/hidden` | owner | `{ source, key, label, hidden }`: stop or resume suggesting a bottle, per list |
 | GET | `/unlocks/bring` | friend, staff, owner | up to five bottles, our recipes first, topped up from the books. Guests get 403 |
 
 - **Why not Bar Assistant's `/recommend`:** it counts every cocktail that uses an ingredient, even with three others
   missing, and our read-only token can't call it. The engine follows Bar Assistant's own "can we make it" rules
   (substitutes, more specific bottles, things made from parts), so buying a bottle unlocks exactly what was promised.
-- **Substitutes** are only on a cocktail's own page, so drinks we can't make are read once and kept in KV until edited.
+- **Substitutes** are only on a cocktail's own page, so drinks we can't make are read once and kept in KV until edited. One
+  visit reads as many as fit under Cloudflare's 50 outside calls and the next visit goes on from there. `recipes_unread` says how
+  many are left; until they are read, those drinks count without their substitutes.
 - **Books** answers are kept 6 hours per shelf and filter, so a changed shelf asks again. When the homelab is down the
   last answer for that filter comes back with `stale: true`, or 503 `books_offline`. `ours` works either way.
 - `groceries=1` counts a drink that also needs juice, dairy or herbs, and lists those in `pick_up`.
@@ -570,10 +584,12 @@ single thumbs are only on the guest's own tab, the staff queue and the owner's C
 - **Votes:** one per guest per drink: of the ones they rated, the one they finished last. A drink ordered "for" someone
   counts as that person's vote. The drink that was really made gets the vote. Banned tabs don't count.
 - **Rating:** from 3 votes on, the share of thumbs up maps to 1 to 5 in half steps. All up is 5, half is 3, none is 1. If
-  thumbs are taken back and fewer than 3 are left, the rating is removed.
+  thumbs are taken back and fewer than 3 are left, the rating is removed, also when none are left because the tabs behind it
+  were banned or deleted. So don't rate anything by hand as "Guests": a rating without votes is gone the next night.
 - **No sync log:** each run compares with what the member has in Bar Assistant now and writes only the differences (at most
   30 a night). A failed night, or a restored Bar Assistant, fixes itself on the next run.
-- A drink deleted or renamed in Bar Assistant gets a new slug or none, so its old votes no longer count.
+- A drink renamed in Bar Assistant gets a new slug and starts over: its old votes no longer count, and it has no guest rating
+  until three guests have rated it again.
 
 Setup: in Bar Assistant, make a user "Guests" a member of bar 1 with the role **Guest**, which can rate but not add or change
 recipes. Create a token for it with `cocktails.read` and `cocktails.write` (the ability Bar Assistant asks for to rate), then
@@ -591,8 +607,8 @@ the owner connects Spotify on `/now-playing/`. Code: `src/spotify.ts`; state: th
   down the song stays up until it should be over.
 - Guests' phones never talk to Spotify: the cover comes through `/song-art/`, which only serves the song playing now
   (one it served before can stay in the edge cache for a day). An `<img>` can't send a login, so the address holds a
-  code made with `JWT_SECRET` instead of Spotify's public image id. Nobody signed out can guess it, or test
-  whether a song they have in mind is playing.
+  code made with `JWT_SECRET` instead of Spotify's public image id, so nobody can work it out from a song. The code of a cover
+  stays the same, though: somebody who was signed in once and kept an address can still tell whether that album is playing now.
 - The only permission is `user-read-currently-playing`. Playlists, devices and account details are never read or stored.
 - Spotify ends every approval after 180 days. The owner page shows the date; pressing Renew there starts a new 180 days.
 - Spotify's terms: show their logo and link the song to Spotify. Keep both if you change how it looks.
@@ -707,13 +723,14 @@ a phone alert are not (they are in the queue). With `CUSTOMER_PASSWORD` set, `sc
 ```bash
 node scripts/smoke.mjs                                    # public: bar, menu, list, detail, photos, no spec leaks, owner-only routes closed, bad password, CORS
 STAFF_PASSWORD=... FRIEND_PASSWORD=... node scripts/smoke.mjs   # + friend sees specs, staff queue, live WebSocket
+CUSTOMER_PASSWORD=... node scripts/smoke.mjs              # + guest login, and that migration 0016 is there
 ```
 
 Lines that start with `NAME=...` are for bash. In Windows PowerShell set the values first, then run the script, and close the
 window afterwards so the passwords don't stay set:
 
 ```powershell
-$env:STAFF_PASSWORD='...'; $env:FRIEND_PASSWORD='...'; node scripts/smoke.mjs
+$env:STAFF_PASSWORD='...'; $env:FRIEND_PASSWORD='...'; $env:CUSTOMER_PASSWORD='...'; node scripts/smoke.mjs
 ```
 
 Set `API_BASE` to test somewhere else (for example `API_BASE=http://127.0.0.1:8787/api/v2` against `npm run dev`).

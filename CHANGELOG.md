@@ -7,18 +7,55 @@ with [their own changelog](https://github.com/Sticctape/sticctape.github.io/blob
 
 - **Dates are UTC and mean the day a change went live.** Michigan is five hours behind in winter, so something dated
   2026-12-24 may have landed here on the evening of the 23rd.
-- **Changes are grouped by day, not by version number.** Everything from 2026-12-19 to 2026-12-24 is one release, "Streeters, December 2026". The
-  readable version is in the [release notes](docs/release-notes/december-2026.md). Tag: added when the release is complete.
+- **Changes are grouped by day, not by version number.** Everything from 2026-12-19 to {{DEPLOY_DATE}} is one release, "Streeters, December 2026". The
+  readable version is in the [release notes](docs/release-notes/december-2026.md). Tag: `{{RELEASE_TAG}}`.
 - **"Comes with" at the end of a line** lists what the change added besides code: a D1 migration (a database change), a secret
-  (the name only, never the value), a cron or a rate limit. No such note means the Worker alone was enough.
+  (the name only, never the value), a setting in `wrangler.toml`, a cron or a rate limit. No such note means the Worker alone was enough.
 - **"Site half"** is the pull request for the pages that use it.
-- **Not in here, because they were still open on 2026-12-24:** pull request 25 (a kiosk tablet for guests, with D1 migration
-  0010), pull request 27 (tests the API together with the real site) and pull request 28 (closes the ordering abuse gaps, with
-  D1 migration 0016).
+- **Not in here, because it is still open:** pull request 25 (a kiosk tablet for guests, with D1 migration 0010). It is not part
+  of this release.
 
 ## [Unreleased]
 
 Empty. Everything merged so far is live.
+
+## {{DEPLOY_DATE}}
+
+The last step of the release. It went live at {{API_TIME}} as version `{{API_VERSION}}`.
+
+### Added
+
+- **Every API change is tested together with the real site.** GitHub runs the site's ordering tests in a real browser against this API on every pull request, with stand-ins for the outside services. Tests only, nothing was deployed for it. ([#27](https://github.com/Sticctape/InventoryAPI/pull/27)) Site half: [29](https://github.com/Sticctape/sticctape.github.io/pull/29).
+
+### Changed
+
+- **The phone slows down in a rush, and says so.** One tab gets 3 alerts in 10 minutes and 8 in an hour. Tabs the bar has not made a drink for yet share 36 an hour and 90 a day. Everyone together gets 12 in 5 minutes. After 165 alerts in 24 hours it rings at most every 4.5 minutes, after 215 once an hour. A round that doesn't ring is named in the next alert or in one called "More rounds waiting", and it is in the queue right away like any other. This is also what keeps one guest from flooding the phone. ([#28](https://github.com/Sticctape/InventoryAPI/pull/28)) Comes with D1 migration 0016 and the setting `ALERT_LIMITS`.
+- **An alert that can't be sent is remembered for 6 hours, not half an hour.** The rounds that came in meanwhile are named as soon as alerts work again, unless the bar has touched them by then. ([#28](https://github.com/Sticctape/InventoryAPI/pull/28)) Comes with D1 migration 0016.
+- **Bar Assistant gets 6 seconds to answer.** After that a page goes on with the saved copy, and for the next 30 seconds it uses that right away. A library search and a drink page have no saved copy and get 14 seconds. ([#30](https://github.com/Sticctape/InventoryAPI/pull/30))
+- **A guest rating goes away when no votes are left behind it,** because the tabs were banned or deleted or the drink was renamed. Before, it stayed in Bar Assistant for good. ([#30](https://github.com/Sticctape/InventoryAPI/pull/30))
+- **Best next bottle may need a second visit to read every recipe.** The first visit made 89 outside calls where Cloudflare allows 50. `recipes_unread` in the answer says how many are left. ([#30](https://github.com/Sticctape/InventoryAPI/pull/30)) Site half: [32](https://github.com/Sticctape/sticctape.github.io/pull/32).
+- **The creator's owner routes answer 401 without a login,** like the other owner routes, so the site asks you to sign in again. ([#30](https://github.com/Sticctape/InventoryAPI/pull/30))
+
+### Fixed
+
+- **Guests can keep ordering when Bar Assistant is down.** `GET /bar` answered 502 then, so a freshly opened page had no "Add to round" buttons even though the menu and ordering still worked. It now has a saved copy of the bar's name, and answers without a name if there is no copy. ([#30](https://github.com/Sticctape/InventoryAPI/pull/30)) Site half: [32](https://github.com/Sticctape/sticctape.github.io/pull/32).
+- **A round that was saved no longer looks like it failed.** If the database takes a round and only its answer gets lost, the guest gets the round, not an error. The bar also hears about it when the guest's phone loses its connection while sending. ([#30](https://github.com/Sticctape/InventoryAPI/pull/30))
+- **Sending a round while the owner deletes or merges that tab** gives a clear answer instead of a server error. After a merge, the round lands on the merged tab. ([#30](https://github.com/Sticctape/InventoryAPI/pull/30))
+- **"Drinks on the way" shows the real number** and how many still fit, when a round is too big. ([#30](https://github.com/Sticctape/InventoryAPI/pull/30))
+- **Bottles and the countdown.** Correcting a bottle's size also corrects the pours already counted for it, so a later undo can't add a spare that never existed. Drinks made while the homelab was off count even if they are declined later. A wrong count after "What I made" repairs itself. The last-pour warning stays when a tab is deleted. ([#30](https://github.com/Sticctape/InventoryAPI/pull/30))
+- **Drink options.** Swaps with odd spaces or accents in their name can be ordered. A bottle that is in Bar Assistant twice leaves the swaps under both names when it is switched off or finished. ([#30](https://github.com/Sticctape/InventoryAPI/pull/30)) Site half: [32](https://github.com/Sticctape/sticctape.github.io/pull/32).
+- **Two phones tapping "Got it" at the same moment count once.** ([#30](https://github.com/Sticctape/InventoryAPI/pull/30))
+- **Best next bottle** puts the bottle that helps by itself first in a pair, and no longer takes a stray web page at the creator's address for an empty book list. ([#30](https://github.com/Sticctape/InventoryAPI/pull/30))
+- **Apostrophes, quotes and ampersands** in a drink's description, steps and garnish show as they are. Bar Assistant can send them as codes such as `&#039;`. ([#30](https://github.com/Sticctape/InventoryAPI/pull/30))
+- **Evening records carry the bar's own date.** A custom drink saved to Bar Assistant, a bought bottle and the CSV file name used to say tomorrow from 7 PM on in winter. ([#30](https://github.com/Sticctape/InventoryAPI/pull/30))
+- **The 5-minute job stays under Cloudflare's 50 outside calls after an outage.** It sends at most 12 waiting alerts per run. With the new alert limits on, alerts only wait there when the database has trouble too. ([#30](https://github.com/Sticctape/InventoryAPI/pull/30))
+
+### Security
+
+- **Wrong PINs lock out whoever typed them, not the guest who owns the tab.** 5 in an hour stop that one sign-in. 10 in an hour from everyone together still stop the tab's PIN for everybody, so nobody can work through all 10,000. The message says how long a lock lasts. ([#28](https://github.com/Sticctape/InventoryAPI/pull/28)) Comes with D1 migration 0016 and the setting `PIN_CODE_LOCK_FAILURES`. Site half: [30](https://github.com/Sticctape/sticctape.github.io/pull/30).
+- **A new tab is no longer a new allowance for the cocktail creator.** Guests the bar has not made a drink for yet share 8 new drinks per 10 minutes, and 40 new drinks and 120 finds a day. Once a bartender marks a guest's drink Ready, that guest has their own tries, and nobody else can use them up. ([#28](https://github.com/Sticctape/InventoryAPI/pull/28)) Comes with D1 migration 0016 and the setting `CREATOR_GUEST_POOL`.
+- **Someone flooding the bar can't hold up guests who already got a drink.** The limit of 60 rounds a minute per address no longer counts against them, or against friends and staff. ([#28](https://github.com/Sticctape/InventoryAPI/pull/28))
+- **Answers that set no cache rule of their own,** such as the login, are marked not to be stored. ([#30](https://github.com/Sticctape/InventoryAPI/pull/30))
 
 ## 2026-12-24
 
