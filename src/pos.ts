@@ -255,7 +255,7 @@ async function inChunks<T>(ids: string[], fetch: (chunk: string[], marks: string
 
 export async function messagesFor(env: Env, itemIds: string[]): Promise<Map<string, ItemMessage[]>> {
   const rows = await inChunks(itemIds, async (chunk, marks) => (await env.DB.prepare(
-    `SELECT item_id, from_side, body, at FROM item_messages WHERE item_id IN (${marks}) ORDER BY id`,
+    `SELECT item_id, from_side, body, at FROM item_messages WHERE item_id IN (${marks}) ORDER BY item_id, id`,
   ).bind(...chunk).all<{ item_id: string; from_side: 'bar' | 'guest'; body: string; at: string }>()).results);
   const out = new Map<string, ItemMessage[]>();
   for (const r of rows) {
@@ -301,17 +301,17 @@ export async function itemView(env: Env, r: ItemRow): Promise<Item> {
   return serializeItem(r, (await messagesFor(env, [r.id])).get(r.id) ?? []);
 }
 
-// Rounds with their items, messages and tab summary, in the order given.
-export async function hydrateRounds(env: Env, rounds: RoundRow[]): Promise<Round[]> {
+// Rounds with their items, messages and tab summary, in the order given. `counted`: tonight's drinks per tab, when known.
+export async function hydrateRounds(env: Env, rounds: RoundRow[], counted?: Map<string, number>): Promise<Round[]> {
   if (!rounds.length) return [];
   const items = await inChunks(rounds.map(r => r.id), async (chunk, marks) => (await env.DB.prepare(
-    `SELECT * FROM items WHERE round_id IN (${marks}) ORDER BY position`,
+    `SELECT * FROM items WHERE round_id IN (${marks}) ORDER BY round_id, position`,
   ).bind(...chunk).all<ItemRow>()).results);
   const tabs = await inChunks(rounds.map(r => r.tab_id), async (chunk, marks) => (await env.DB.prepare(
     `SELECT * FROM tabs WHERE id IN (${marks})`,
   ).bind(...chunk).all<TabRow>()).results);
   const messages = await messagesFor(env, items.map(i => i.id));
-  const drinks = await drinksTonight(env, tabs.map(t => t.id));
+  const drinks = counted ?? await drinksTonight(env, tabs.map(t => t.id));
   const tabById = new Map(tabs.map(t => [t.id, t]));
   const byRound = new Map<string, Item[]>();
   for (const i of items) {
@@ -341,16 +341,34 @@ const HAS_OPEN = `EXISTS (SELECT 1 FROM items i WHERE i.round_id = r.id AND i.st
 // A guest's "on the way" round: still has an open item and belongs to the night that is open now.
 const IS_LIVE = `(${HAS_OPEN} AND r.night_id IN (${OPEN_NIGHTS}))`;
 
+const compare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+
 // Staff queue: open rounds (priority first, then oldest) and the last finished rounds of the night.
+// Every order and status change makes each queue screen ask again, and D1 bills every row it reads or sorts. So
+// this reads the night's items once and groups them here, instead of asking SQL to look into every round.
 export async function queueRounds(env: Env, nightId: string) {
-  const open = (await env.DB.prepare(
-    `SELECT r.* FROM rounds r WHERE r.night_id = ? AND ${HAS_OPEN} ORDER BY r.priority DESC, r.created_at ASC`,
-  ).bind(nightId).all<RoundRow>()).results;
-  const done = (await env.DB.prepare(
-    `SELECT r.* FROM rounds r WHERE r.night_id = ? AND NOT ${HAS_OPEN}
-     ORDER BY (SELECT MAX(status_at) FROM items i WHERE i.round_id = r.id) DESC LIMIT ?`,
-  ).bind(nightId, DONE_ROUNDS_IN_QUEUE).all<RoundRow>()).results;
-  return { open: await hydrateRounds(env, open), done: await hydrateRounds(env, done) };
+  const items = (await env.DB.prepare('SELECT round_id, tab_id, status, status_at, created_at FROM items WHERE night_id = ?')
+    .bind(nightId).all<Pick<ItemRow, 'round_id' | 'tab_id' | 'status' | 'status_at' | 'created_at'>>()).results;
+  const rounds = new Map<string, { open: boolean; last: string; at: string }>();
+  const drinks = new Map<string, number>();
+  for (const i of items) {
+    const r = rounds.get(i.round_id) ?? { open: false, last: '', at: i.created_at };
+    r.open ||= OPEN_STATUSES.includes(i.status);
+    if (i.status_at > r.last) r.last = i.status_at;
+    rounds.set(i.round_id, r);
+    if (i.status !== 'declined' && i.status !== 'cancelled') drinks.set(i.tab_id, (drinks.get(i.tab_id) ?? 0) + 1);
+  }
+  const open = [...rounds].filter(([, r]) => r.open).map(([id]) => id);
+  const done = [...rounds].filter(([, r]) => !r.open)
+    .sort(([x, a], [y, b]) => compare(b.last, a.last) || compare(a.at, b.at) || compare(x, y))
+    .slice(0, DONE_ROUNDS_IN_QUEUE).map(([id]) => id);
+  const rows = new Map((await inChunks([...open, ...done], async (chunk, marks) => (await env.DB.prepare(
+    `SELECT * FROM rounds WHERE id IN (${marks})`,
+  ).bind(...chunk).all<RoundRow>()).results)).map(r => [r.id, r]));
+  const pick = (ids: string[]) => ids.flatMap(id => rows.get(id) ?? []); // a tab deleted meanwhile takes its rounds along
+  const first = pick(open).sort((a, b) => b.priority - a.priority || compare(a.created_at, b.created_at) || compare(a.id, b.id));
+  const all = await hydrateRounds(env, [...first, ...pick(done)], drinks);
+  return { open: all.slice(0, first.length), done: all.slice(first.length) };
 }
 
 // A guest's rounds: live ones (open item, current open night; oldest first) and everything else
@@ -367,10 +385,11 @@ export async function roundsForTab(env: Env, tabId: string) {
   const done = await inChunks(nights.map(n => n.night_id), async (chunk, marks) => (await env.DB.prepare(
     `SELECT r.* FROM rounds r WHERE r.tab_id = ? AND r.night_id IN (${marks}) AND NOT ${IS_LIVE} ORDER BY r.created_at DESC`,
   ).bind(tabId, ...chunk).all<RoundRow>()).results);
-  const hydrated = await hydrateRounds(env, done);
+  const all = await hydrateRounds(env, [...open, ...done]);
+  const past = all.slice(open.length);
   return {
-    open: await hydrateRounds(env, open),
-    history: nights.map(n => ({ night_id: n.night_id, opened_at: n.opened_at, rounds: hydrated.filter(r => r.night_id === n.night_id) })),
+    open: all.slice(0, open.length),
+    history: nights.map(n => ({ night_id: n.night_id, opened_at: n.opened_at, rounds: past.filter(r => r.night_id === n.night_id) })),
   };
 }
 

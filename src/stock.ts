@@ -43,10 +43,11 @@ export function wantedPour(item: Pick<ItemRow, 'status' | 'cocktail_slug' | 'mad
 
 // Drinks where wantedPour() differs from what is on record. Must say exactly the same as wantedPour(): a drink picked
 // here that syncStock() then leaves alone is picked on every run, and a few of those keep all others from being counted.
-const UNCOUNTED = `((status IN ('ready','completed')
+// The "+" keeps SQLite on the index of recent drinks: by status it would read every drink ever served, every 5 minutes.
+const UNCOUNTED = `((+status IN ('ready','completed')
     AND poured IS NOT COALESCE(made_slug, CASE WHEN made_name <> '' THEN '' END, cocktail_slug, ''))
-  OR (status IN ('declined','cancelled') AND ready_at <> '' AND poured IS NULL)
-  OR (status IN ('received','making','needs_reply') AND poured IS NOT NULL))`;
+  OR (+status IN ('declined','cancelled') AND ready_at <> '' AND poured IS NULL)
+  OR (+status IN ('received','making','needs_reply') AND poured IS NOT NULL))`;
 
 type Stocked = Pick<BottleRow, 'id' | 'ingredient_id' | 'size_ml' | 'level_ml' | 'spares'>;
 const left = (b: Stocked) => (b.level_ml ?? 0) + b.spares * b.size_ml;
