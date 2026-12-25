@@ -25,9 +25,9 @@ export interface Menu {
   categories: { name: string; items: MenuItem[] }[];
 }
 
-export async function cocktail(env: Env, idOrSlug: string): Promise<Cocktail> {
+export async function cocktail(env: Env, idOrSlug: string, signal?: AbortSignal): Promise<Cocktail> {
   // Never serve a cocktail from another bar the token can see.
-  return fromBa(await barCocktail(env, idOrSlug));
+  return fromBa(await barCocktail(env, idOrSlug, signal));
 }
 
 // Tonight's menu: the live party's menu if there is one, else Bar Assistant's.

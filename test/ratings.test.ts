@@ -110,9 +110,9 @@ describe('syncRatings', () => {
     expect(await syncRatings(env)).toHaveProperty('skipped');
     expect(reads).toBe(0);
   });
-  it('does not call Bar Assistant while nobody has had a drink', async () => {
-    await syncRatings(env);
-    expect(reads).toBe(0);
+  it('writes nothing while nobody has had a drink', async () => {
+    expect(await syncRatings(env)).toEqual({ rated: 0, removed: 0, failed: 0, left: 0 });
+    expect(writes).toEqual([]);
   });
   it('writes a rating once, then only when it changes', async () => {
     three();
@@ -136,8 +136,25 @@ describe('syncRatings', () => {
     expect(await syncRatings(env)).toMatchObject({ removed: 1 });
     expect(bar.get('daiquiri-1')!.user).toBeNull();
   });
-  it('leaves drinks alone that nobody ordered here, and drinks no longer in the bar', async () => {
-    bar.get('negroni-1')!.user = 4;
+  it.each([
+    ['banned', `UPDATE tabs SET banned = 1`],
+    ['deleted', `DELETE FROM items; DELETE FROM tabs`],
+    ['made as something else', `UPDATE items SET made_slug = 'gimlet-1', made_name = 'Gimlet'`],
+  ])('removes the rating when every vote behind it is gone: %s', async (_how, sql) => {
+    three();
+    await syncRatings(env);
+    raw().exec(sql);
+    expect(await syncRatings(env)).toEqual({ rated: 0, removed: 1, failed: 0, left: 0 });
+    expect(await syncRatings(env)).toEqual({ rated: 0, removed: 0, failed: 0, left: 0 });
+    expect(writes).toEqual(['POST 42 5', 'DELETE 42 null']); // negroni-1, never rated, is not touched
+  });
+  it('removes nothing when the votes cannot be read', async () => {
+    bar.get('daiquiri-1')!.user = 5;
+    raw().exec('ALTER TABLE items RENAME TO lost');
+    await expect(syncRatings(env)).rejects.toThrow();
+    expect(writes).toEqual([]);
+  });
+  it('leaves drinks no longer in the bar alone', async () => {
     three('gone-1');
     expect(await syncRatings(env)).toEqual({ rated: 0, removed: 0, failed: 0, left: 0 });
     expect(writes).toEqual([]);
@@ -151,7 +168,8 @@ describe('syncRatings', () => {
     expect([...bar.values()].map(c => c.user)).toEqual([5, 5]);
   });
   it('changes nothing when Bar Assistant is down or refuses the token', async () => {
-    three();
+    three('negroni-1');
+    bar.get('daiquiri-1')!.user = 5;
     down = true;
     await expect(syncRatings(env)).rejects.toThrow();
     down = false;
@@ -165,5 +183,7 @@ describe('syncRatings', () => {
     expect(await syncRatings(env)).toMatchObject({ rated: 30, left: 5 });
     expect(await syncRatings(env)).toMatchObject({ rated: 5, left: 0 });
     expect(reads).toBe(4);
+    raw().exec('UPDATE tabs SET banned = 1');
+    expect(await syncRatings(env)).toMatchObject({ removed: 30, left: 5 });
   });
 });

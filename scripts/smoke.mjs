@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// Post-deploy smoke test for streeter-api. Read-only unless --pos is passed.
+// Post-deploy smoke test for streeter-api. Read-only unless --pos is passed
+// (with CUSTOMER_PASSWORD it also tries one wrong PIN for a made-up tab code).
 //
 //   node scripts/smoke.mjs                                   # public checks against https://streeter.cc/api/v2
 //   STAFF_PASSWORD=... node scripts/smoke.mjs                # + staff login, queue, live WebSocket
@@ -240,6 +241,14 @@ if (process.env.CUSTOMER_PASSWORD) {
     const { token } = await login('customer', process.env.CUSTOMER_PASSWORD);
     const r = await call('/tabs/me', { token });
     expect(r.status === 401 && r.json?.code === 'tab_required', `status ${r.status} ${JSON.stringify(r.json)}`);
+    return '401';
+  });
+  await check('POST /tabs/recover for a made-up code is 401 bad_pin (500 = migration 0016 is missing)', async () => {
+    const { token } = await login('customer', process.env.CUSTOMER_PASSWORD);
+    const letters = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+    const code = Array.from({ length: 4 }, () => letters[Math.floor(Math.random() * letters.length)]).join('');
+    const r = await call('/tabs/recover', { method: 'POST', token, body: { code, pin: '0000' } });
+    expect(r.status === 401 && r.json?.code === 'bad_pin', `status ${r.status} ${JSON.stringify(r.json)}`);
     return '401';
   });
 }

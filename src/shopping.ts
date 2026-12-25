@@ -7,6 +7,7 @@ import type { Context, Hono } from 'hono';
 import {
   BRAND_MAX, KINDS, MAX_SPARES, MAX_TARGET, allBottles, bottleTitle, byShelf, onHand, publicBottle, shortBy, type BottleRow,
 } from './bottles';
+import { barToday } from './dates';
 import type { AppEnv, Env } from './env';
 import { jsonBody } from './http';
 import { newId } from './nights';
@@ -126,9 +127,12 @@ async function ownLine(c: C) {
   return findLine(c, c.req.param('line') ?? '');
 }
 async function findLine(c: C, id: string) {
-  const { lines, items } = await read(c.env);
+  const { bottles, lines, items } = await read(c.env);
   const line = lines.find(l => l.id === id);
-  return line ? { line, item: items.find(i => (line.bottle_id ? i.bottle_id === line.bottle_id : `i-${i.id}` === id)) ?? null } : gone(c);
+  return line ? {
+    line, bottle: bottles.find(b => b.id === line.bottle_id) ?? null,
+    item: items.find(i => (line.bottle_id ? i.bottle_id === line.bottle_id : `i-${i.id}` === id)) ?? null,
+  } : gone(c);
 }
 
 // ---- Routes ------------------------------------------------------------------------
@@ -199,14 +203,18 @@ export function registerShoppingRoutes(app: Hono<AppEnv>) {
     if (typeof op !== 'string' || !/^[\w-]{8,64}$/.test(op)) return fail(c, 400, 'bad_request', 'op is required');
     if (body.qty !== undefined && !isQty(body.qty)) return fail(c, 400, 'bad_request', `How many is a whole number from 1 to ${MAX_QTY}`);
     if (await boughtRow(c.env, op)) return view(c);
-    const found = await findLine(c, String(body.line ?? ''));
-    if (found instanceof Response) return found;
-    try {
-      await buy(c.env, op, found.line, found.item, body.qty ?? found.line.qty);
-    } catch (err) {
-      if (!await boughtRow(c.env, op)) throw err; // else the same tap got in twice at once: it counted
+    for (let attempt = 1; ; attempt++) {
+      const found = await findLine(c, String(body.line ?? ''));
+      if (found instanceof Response) return found;
+      try {
+        await buy(c.env, op, found, body.qty ?? found.line.qty);
+        return view(c);
+      } catch (err) {
+        if (await boughtRow(c.env, op)) return view(c); // the same tap got in twice at once: it counted
+        if (attempt === 3) throw err;
+        // Someone else got it, or poured from the bottle, while this was on its way: look at the line again.
+      }
     }
-    return view(c);
   });
 
   // Undo.
@@ -273,11 +281,16 @@ export function registerShoppingRoutes(app: Hono<AppEnv>) {
 const boughtRow = (env: Env, id: string) => env.DB.prepare('SELECT * FROM shopping_bought WHERE id = ?').bind(id).first<BoughtRow>();
 
 // One transaction: if this tap already counted, the purchase row's id is taken and none of it happens again.
-async function buy(env: Env, op: string, line: Line, item: ItemRow | null, qty: number) {
+async function buy(env: Env, op: string, { line, bottle, item }: { line: Line; bottle: BottleRow | null; item: ItemRow | null }, qty: number) {
   const { DB } = env;
   const at = new Date().toISOString();
   const was = item && JSON.stringify(item);
-  const steps: D1PreparedStatement[] = [];
+  // This first step fails, and all of it with it, when the line is no longer as it was read: a purchase must have a label.
+  const steps: D1PreparedStatement[] = [bottle
+    ? DB.prepare('INSERT INTO shopping_bought (id) SELECT ? WHERE NOT EXISTS (SELECT 1 FROM bottles WHERE id = ? AND level_ml IS ? AND spares = ?)')
+      .bind(op, bottle.id, bottle.level_ml, bottle.spares)
+    : DB.prepare('INSERT INTO shopping_bought (id) SELECT ? WHERE NOT EXISTS (SELECT 1 FROM shopping_items WHERE id = ? AND qty = ?)')
+      .bind(op, item!.id, line.qty)];
   if (line.bottle_id) {
     steps.push(
       DB.prepare(`INSERT INTO shopping_bought (id, bottle_id, label, qty, opened, item, bought_at)
@@ -295,7 +308,7 @@ async function buy(env: Env, op: string, line: Line, item: ItemRow | null, qty: 
       DB.prepare(`INSERT INTO bottles (id, brand, name, kind, size_ml, level_ml, spares, counted_at, listed, ingredient_id, ingredient_name, bought_on, created_at, updated_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)`)
         .bind(id, line.label, line.label, guessKind(line.label, line.section), NEW_BOTTLE_ML, NEW_BOTTLE_ML, qty - 1, at,
-          line.ingredient_id, line.ingredient_id === null ? null : line.label, at.slice(0, 10), at, at),
+          line.ingredient_id, line.ingredient_id === null ? null : line.label, barToday(new Date(at)), at, at),
       DB.prepare('INSERT INTO shopping_bought (id, bottle_id, label, qty, opened, created, item, bought_at) VALUES (?, ?, ?, ?, 1, 1, ?, ?)')
         .bind(op, id, line.label, qty, was, at),
     );
