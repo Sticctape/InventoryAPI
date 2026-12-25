@@ -537,6 +537,9 @@ This comes from wrangler's own code and Cloudflare's documentation. It was not t
 
 **Could be noticed at a party, all unlikely:**
 
+- **On Cloudflare's free plan the database stops after 5 million rows read in a day,** and ordering stops with it until midnight UTC.
+  Whether this account is on the free plan is not recorded. An ordinary party stays far below that. Workers Paid ($5 a month) lifts the
+  limit within minutes, without a deploy ([D1 pricing](https://developers.cloudflare.com/d1/platform/pricing/)).
 - **The same alert can arrive twice.** If the homelab answers very slowly, the alert is also sent straight to ntfy. The fix belongs in
   the creator service, where it was left alone because it could lose alerts instead. If ntfy got an alert but the answer
   went missing, its rounds are named again after 10 minutes if nobody has touched them, or after an hour once the day is past 215 alerts.
