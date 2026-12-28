@@ -6,7 +6,7 @@ database, the cocktail creator on the homelab and the photos. It decides who get
 bartender's screen up to date. Everything is served under `https://streeter.cc/api/v2`.
 
 It went live on 2026-12-19, and most of what is below was added in the days after that. This page describes the API as it is
-since the last step of the release, on {{DEPLOY_DATE}} at {{API_TIME}}. Tag: `{{RELEASE_TAG}}`.
+since the last step of the release, on 2026-12-28 at 13:39 UTC. Tag: `v2026.12.28`.
 
 **Hosting a party?** You want the [host guide](https://github.com/Sticctape/sticctape.github.io/blob/main/docs/host-guide/README.md), not this page.
 **What does the site do with all this?** Read the
@@ -26,7 +26,7 @@ On this page:
 
 ## The last step
 
-Live since {{DEPLOY_DATE}}, {{API_TIME}}, as version `{{API_VERSION}}`. Three pull requests changed the API:
+Live since 2026-12-28, 13:39 UTC, as version `016ac8ce-137d-4c2b-8940-4fd9e15761e0`. Three pull requests changed the API:
 
 - [28](https://github.com/Sticctape/InventoryAPI/pull/28) closes the gaps that a break test on 2026-12-21 had left open: flooding
   the phone, using up the cocktail creator and locking somebody else's tab.
@@ -167,6 +167,7 @@ Orders, tabs, bottles and the shopping list stay as they are. A rollback was nev
   once, and none waited more than 4 minutes. With somebody sending a round from a new tab every minute on top, 57% rang at once and none
   waited more than 6 minutes.
 - The limits ran in the real Worker on a local machine, with a local database.
+- After the deploy, all 16 checks of `npm run smoke` that work without a password passed on the live site.
 - **Not tested:** the live site while signed in, real Safari, a real iPad or iPhone, a rollback, a real rush on ntfy, and the real homelab going
   down or hanging.
 
@@ -370,7 +371,7 @@ from those days say. 0016 is the newest one, and the next free number is 0017.
 | 0013 | `0013_unlock_hidden.sql` | `unlock_hidden` | 2026-12-23 | [13](https://github.com/Sticctape/InventoryAPI/pull/13) |
 | 0014 | `0014_spotify.sql` | `spotify`, with its one row. It holds the Spotify connection once there is one | 2026-12-23 | [20](https://github.com/Sticctape/InventoryAPI/pull/20) |
 | 0015 | `0015_swap_bottles.sql` | `swap_bottles` | 2026-12-24 | [26](https://github.com/Sticctape/InventoryAPI/pull/26) |
-| 0016 | `0016_abuse_limits.sql` | `owner_alerts`, `held_rounds`, `creator_uses`, and the column `who` on `pin_failures` | {{DEPLOY_DATE}} | [28](https://github.com/Sticctape/InventoryAPI/pull/28) |
+| 0016 | `0016_abuse_limits.sql` | `owner_alerts`, `held_rounds`, `creator_uses`, and the column `who` on `pin_failures` | 2026-12-28 | [28](https://github.com/Sticctape/InventoryAPI/pull/28) |
 
 The numbers were handed out ahead of time, so they did not go live in order. The two gaps are fine: nothing depends on them.
 
@@ -453,7 +454,7 @@ The limits that count over hours or a day are under [the last step](#the-limits-
 Nothing deploys by itself. GitHub only runs checks: the type check, the unit tests, and the site's ordering tests in a real browser against
 this API.
 
-Live now is version `{{API_VERSION}}`, since {{DEPLOY_DATE}}, {{API_TIME}}. The one to go back to is `0b77efd1`, and
+Live now is version `016ac8ce-137d-4c2b-8940-4fd9e15761e0`, since 2026-12-28, 13:39 UTC. The one to go back to is `0b77efd1`, and
 [going back to the version before](#going-back-to-the-version-before) has the steps for exactly that.
 
 Run everything here in the top folder of this repo, the one with `package.json`. The first time, install Node.js 22, then run
@@ -534,8 +535,8 @@ This comes from wrangler's own code and Cloudflare's documentation. It was not t
   the public side, and needs passwords to go further.
 - **No real iPhone or iPad, and no real Safari,** was used for any of it.
 - **Going back with `wrangler rollback`** was never tried.
-- **The nightly ratings had not run yet** when this was written. The first run is due 2026-12-25 at 5:43 AM Detroit (10:43 UTC). If a night
-  fails, the only sign is a line in the Worker's log. The next night tries again by itself.
+- **The nightly ratings have had nothing to write yet.** On 2026-12-28 no drink in the live database had a thumb. A drink needs three
+  guests' votes before it counts. If a night fails, the only sign is a line in the Worker's log. The next night tries again by itself.
 - **Now playing has only met a pretend Spotify.**
 - **Marking a bottle out in Bar Assistant** was never tried against the real one. It is switched off.
 

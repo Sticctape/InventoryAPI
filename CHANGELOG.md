@@ -7,8 +7,8 @@ with [their own changelog](https://github.com/Sticctape/sticctape.github.io/blob
 
 - **Dates are UTC and mean the day a change went live.** Michigan is five hours behind in winter, so something dated
   2026-12-24 may have landed here on the evening of the 23rd.
-- **Changes are grouped by day, not by version number.** Everything from 2026-12-19 to {{DEPLOY_DATE}} is one release, "Streeters, December 2026". The
-  readable version is in the [release notes](docs/release-notes/december-2026.md). Tag: `{{RELEASE_TAG}}`.
+- **Changes are grouped by day, not by version number.** Everything from 2026-12-19 to 2026-12-28 is one release, "Streeters, December 2026". The
+  readable version is in the [release notes](docs/release-notes/december-2026.md). Tag: `v2026.12.28`.
 - **"Comes with" at the end of a line** lists what the change added besides code: a D1 migration (a database change), a secret
   (the name only, never the value), a setting in `wrangler.toml`, a cron or a rate limit. No such note means the Worker alone was enough.
 - **"Site half"** is the pull request for the pages that use it.
@@ -19,9 +19,9 @@ with [their own changelog](https://github.com/Sticctape/sticctape.github.io/blob
 
 Empty. Everything merged so far is live.
 
-## {{DEPLOY_DATE}}
+## 2026-12-28
 
-The last step of the release. It went live at {{API_TIME}} as version `{{API_VERSION}}`.
+The last step of the release. It went live at 13:39 UTC as version `016ac8ce-137d-4c2b-8940-4fd9e15761e0`.
 
 ### Added
 
