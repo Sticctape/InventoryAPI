@@ -15,6 +15,12 @@ with [their own changelog](https://github.com/Sticctape/sticctape.github.io/blob
 
 ## [Unreleased]
 
+Nothing yet.
+
+## 2026-12-28, after the release
+
+Went live later the same day. The tag `v2026.12.28` does not have it.
+
 ### Added
 
 - **A kiosk: guests order on a shared tablet by the bar, without a phone.** Staff switch it on. The tablet gets a key of its own that can send orders and nothing else, for 18 hours or until it is switched off. Every order is a tab of its own, marked as a kiosk order on the queue and on the owner's phone. ([#25](https://github.com/Sticctape/InventoryAPI/pull/25)) Site half: [27](https://github.com/Sticctape/sticctape.github.io/pull/27). Comes with D1 migration 0010, which has to be in place before the Worker.
