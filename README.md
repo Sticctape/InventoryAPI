@@ -30,6 +30,7 @@ streeter.cc site, friends' phones, bar queue screen
 | `customer` | `CUSTOMER_PASSWORD` (party QR) | the above + order; 8 h sessions |
 | `friend` | `FRIEND_PASSWORD` | full specs + order; 7 day sessions |
 | `staff` / `owner` | `STAFF_PASSWORD` / `OWNER_PASSWORD` | specs, open/close the bar, run the queue; 24 h sessions |
+| kiosk | a key that staff make on a tablet | the public view + send rounds, nothing else; see "Kiosk" |
 
 Bump `<ROLE>_TOKEN_VERSION` to sign out everyone with that role.
 
@@ -178,6 +179,40 @@ A guest can ask for a menu drink less sweet, stronger or lighter, or with anothe
 
 Deploy order: migrations 0009 and 0015, then the Worker, then the site. Going back to an earlier Worker is safe: it ignores the column and
 tables it doesn't know.
+
+### Kiosk
+
+A shared tablet that guests order on without a phone (`src/kiosk.ts`, migration 0010). Staff trade their login for a
+kiosk key. The key is not a role: it is only read from the `X-Kiosk-Key` header by the routes below, so every other route
+treats the tablet as a signed-out visitor. Only its SHA-256 is stored.
+
+| Method | Path | Who | Notes |
+| --- | --- | --- | --- |
+| POST | `/kiosks` | staff | 201 `{ kiosk: { id, created_at, expires_at }, kiosk_key }`; the only time the key is shown. 409 `too_many_kiosks` when 5 are on |
+| GET | `/kiosks` | staff | `{ kiosks }`: the ones that are on |
+| DELETE | `/kiosks/:id` | staff | switches one off; works at once |
+| GET | `/kiosk` | kiosk | `{ kiosk, bar }`: what the page polls |
+| POST | `/kiosk/rounds` | kiosk | `{ name, items }` + `Idempotency-Key`; items and refusals as in `POST /rounds`, but no custom drinks |
+| POST | `/kiosk/leave` | kiosk | `{ password }`: staff or owner, else 403 `bad_password`; switches this kiosk off |
+
+- A kiosk that is off, expired or unknown gets 401 `kiosk_off`. One lasts 18 hours (`KIOSK_TTL_MS`): a party plus the time to set up.
+- Every round opens a new tab under the name the guest typed. Its id is made from the kiosk and the `Idempotency-Key`, so a
+  retry finds the same round. A refused round leaves no tab behind.
+- `ORDER_LIMITER` counts per kiosk: 6 rounds a minute on one tablet. The per-IP order limit does not hold a kiosk, so a script
+  on the house Wi-Fi cannot stop it from ordering.
+- Kiosk orders have their own allowance of phone alerts, because each one is a new tab: see "Abuse limits". A drink made for a
+  kiosk order does not make the guest's own phone tab "served".
+- The 8-drinks-on-the-way limit of a phone's tab cannot work here, since every round is a new tab. In its place, a round is
+  refused (429 `too_many_open`) while more than 30 kiosk drinks would be waiting untouched (`KIOSK_MAX_WAITING`, status
+  `received`, all kiosks together). Drinks the bar has started on do not count.
+- A kiosk has no guest behind it: banning a tab does not stop that person at the kiosk, and "drinks tonight" starts again
+  with every order. Pause the bar or switch the kiosk off instead.
+- A kiosk key does not follow the staff password. After changing `STAFF_PASSWORD` or `STAFF_TOKEN_VERSION`, switch the
+  kiosks off too (queue, Bar, Kiosk tablets), or they keep working until their 18 hours are up.
+- Tabs carry `kiosk: true`, on the queue too, and ntfy says `Mike #K7QD (kiosk): ...`. No phone gets a "ready" alert for them, so
+  the bar calls the name.
+
+Deploy order: migration 0010, then the Worker, then the site. Going back to the Worker before it is safe: it ignores the column.
 
 ## Cocktail photos
 
@@ -369,12 +404,13 @@ creator limit, so nobody else in the house can use those up for them. Their own 
 | --- | --- |
 | one tab | 3 alerts in 10 minutes, 8 in an hour |
 | all tabs the bar has not served yet, together | 36 an hour, 90 in 24 hours |
+| all kiosks, together | 36 an hour, 90 in 24 hours, apart from the line above |
 | everyone | 12 in 5 minutes |
 | the day | after 165 in 24 hours one per 4.5 minutes, after 215 one an hour |
 
 A round that is held back is named in the next alert that goes out ("Also waiting: Ann #2B4X") or in a "More rounds
 waiting" message from the 5-minute cron, unless the bar has touched it or the guest cancelled it by then. One message
-names as many tabs as fit (usually over 75), guests the bar has served first. The rest stay on the list for the next one, for
+names as many tabs as fit (usually over 75), guests the bar has served and kiosk orders first. The rest stay on the list for the next one, for
 up to 6 hours. Every round is on that list until a message that names it was handed over, so it is not forgotten when ntfy
 is down or the Worker is cut off. A message ntfy refused does not count toward these numbers. One that got no answer does,
 because the phone may have rung, and its rounds are named again after 10 minutes (an hour once the day is past 215) if
@@ -737,6 +773,14 @@ Set `API_BASE` to test somewhere else (for example `API_BASE=http://127.0.0.1:87
 Read-only unless `--pos` is passed (with `CUSTOMER_PASSWORD` it also tries one wrong PIN for a made-up tab code).
 `--pos` opens a tab named "Smoke test", sends one custom round (you get an ntfy), cancels it, and deletes the tab when
 `OWNER_PASSWORD` is set.
+
+After a change to ordering, `scripts/live-order.mjs` does more: it opens the bar, orders a menu drink from a phone and one from
+a kiosk, checks both on the queue, cancels them, deletes its tabs and closes the bar. It stops right away when the bar is
+already open. It takes the passwords from a file, so they don't have to be typed or shown:
+
+```bash
+node --env-file=<file with CUSTOMER_PASSWORD, STAFF_PASSWORD and OWNER_PASSWORD> scripts/live-order.mjs
+```
 
 ## Develop
 

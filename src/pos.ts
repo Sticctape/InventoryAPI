@@ -137,7 +137,7 @@ export interface Item {
 export interface Round {
   id: string;
   night_id: string;
-  tab: { id: string; name: string; code: string; drinks_tonight: number };
+  tab: { id: string; name: string; code: string; drinks_tonight: number; kiosk: boolean };
   priority: boolean;
   created_at: string;
   items: Item[];
@@ -324,7 +324,7 @@ export async function hydrateRounds(env: Env, rounds: RoundRow[], counted?: Map<
     return {
       id: r.id,
       night_id: r.night_id,
-      tab: { id: r.tab_id, name: t?.name ?? '', code: t?.code ?? '', drinks_tonight: drinks.get(r.tab_id) ?? 0 },
+      tab: { id: r.tab_id, name: t?.name ?? '', code: t?.code ?? '', drinks_tonight: drinks.get(r.tab_id) ?? 0, kiosk: !!t?.kiosk },
       priority: !!r.priority,
       created_at: r.created_at,
       items: byRound.get(r.id) ?? [],
@@ -430,7 +430,7 @@ export async function openCounts(env: Env, tabId: string) {
 // the route and this write cannot slip past them. A duplicate idempotency key returns the original.
 // tab_gone: the owner deleted the tab, or merged it into another one, after it was read.
 export async function createRound(env: Env, o: {
-  night: NightRow; tab: TabRow; role: Role; key: string; items: NewItem[]; exemptFromCap: boolean;
+  night: NightRow; tabId: string; role: Role; key: string; items: NewItem[]; exemptFromCap: boolean;
 }): Promise<CreateRoundResult> {
   const id = newId();
   const at = isoNow();
@@ -446,7 +446,7 @@ export async function createRound(env: Env, o: {
               AND night_id IN (${OPEN_NIGHTS})) + ?8 <= ?9
          AND (?10 OR (SELECT COUNT(*) FROM items WHERE tab_id = ?3 AND status IN ${OPEN_SQL}
               AND night_id IN (${OPEN_NIGHTS})) + ?11 <= ?12)`,
-    ).bind(id, o.night.id, o.tab.id, o.key, o.role, at, slugs, customs, MAX_OPEN_CUSTOM_PER_TAB,
+    ).bind(id, o.night.id, o.tabId, o.key, o.role, at, slugs, customs, MAX_OPEN_CUSTOM_PER_TAB,
       o.exemptFromCap ? 1 : 0, o.items.length, MAX_OPEN_ITEMS_PER_TAB),
   ];
   o.items.forEach((item, position) => {
@@ -455,7 +455,7 @@ export async function createRound(env: Env, o: {
       `INSERT INTO items (id, round_id, night_id, tab_id, position, type, cocktail_slug, cocktail_name, custom, options,
          for_name, notes, status, version, created_at, updated_at, status_at)
        SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'received', 1, ?, ?, ? WHERE EXISTS (SELECT 1 FROM rounds WHERE id = ?)`,
-    ).bind(itemId, id, o.night.id, o.tab.id, position, item.type, item.cocktail_slug, item.cocktail_name,
+    ).bind(itemId, id, o.night.id, o.tabId, position, item.type, item.cocktail_slug, item.cocktail_name,
       item.custom ? JSON.stringify(item.custom) : null, item.options ? JSON.stringify(item.options) : null, item.for_name, item.notes, at, at, at, id));
     stmts.push(env.DB.prepare(
       `INSERT INTO item_events (item_id, from_status, to_status, by_role, reason, at)
@@ -472,9 +472,9 @@ export async function createRound(env: Env, o: {
     // The database can save the round and lose the answer. It counts as made here, or nobody would announce it: the phone's retry finds it and stays quiet.
     const saved = await getRound(env, id).catch(() => null);
     if (saved) return { ok: true, created: true, round: saved };
-    if (/FOREIGN KEY/i.test(String(err)) && !(await getTab(env, o.tab.id))) return { ok: false, code: 'tab_gone' };
+    if (/FOREIGN KEY/i.test(String(err)) && !(await getTab(env, o.tabId))) return { ok: false, code: 'tab_gone' };
     if (!/UNIQUE/i.test(String(err))) throw err;
-    const existing = await roundByKey(env, o.tab.id, o.key);
+    const existing = await roundByKey(env, o.tabId, o.key);
     if (existing) return { ok: true, created: false, round: existing };
     throw err;
   }
@@ -484,7 +484,7 @@ export async function createRound(env: Env, o: {
   if (night.paused) return { ok: false, code: 'paused' };
   const out = new Set(await eightySix(env, night.id));
   if (o.items.some(i => i.cocktail_slug && out.has(i.cocktail_slug))) return { ok: false, code: 'unavailable' };
-  const counts = await openCounts(env, o.tab.id);
+  const counts = await openCounts(env, o.tabId);
   if (counts.customs + customs > MAX_OPEN_CUSTOM_PER_TAB) return { ok: false, code: 'custom_limit' };
   if (!o.exemptFromCap && counts.items + o.items.length > MAX_OPEN_ITEMS_PER_TAB) return { ok: false, code: 'too_many_open', open: counts.items };
   return { ok: false, code: 'conflict' };
@@ -660,6 +660,7 @@ export async function pruneOld(env: Env) {
   await env.DB.batch([
     env.DB.prepare('DELETE FROM pin_failures WHERE at < ?').bind(Date.now() - PIN_LOCK_WINDOW_MS),
     env.DB.prepare('DELETE FROM pin_ip_failures WHERE at < ?').bind(Date.now() - PIN_IP_WINDOW_MS),
+    env.DB.prepare('DELETE FROM kiosks WHERE expires_at <= ?').bind(Date.now()),
   ]);
   await expireIdempotencyKeys(env);
 }

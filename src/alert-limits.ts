@@ -11,6 +11,8 @@
 //   - tabs the bar has not served yet had 36 alerts between them in the last hour, or 90 in the last day. Tabs
 //     are free to make, so this is what stops a new tab for every round; guests the bar has served are not held
 //     to it
+//   - the kiosks had that many between them. Every order there is a new tab, so they get an allowance of their own:
+//     neither a busy tablet nor new tabs on phones can use up the other's
 //   - 12 round alerts went out in the last 5 minutes
 //   - the day's budget: after 165 alerts in 24 hours one per 4.5 minutes, after 215 one per hour. That is at
 //     most about 230 a day whatever happens
@@ -47,6 +49,10 @@ export const ALERT_LIMITS = {
 
 export const alertLimitsOn = (env: Env) => (env.ALERT_LIMITS ?? '').trim().toLowerCase() !== 'off';
 
+// owner_alerts.newcomer says whose allowance an alert counts toward: 0 = a guest the bar has served, held to none;
+// 1 = tabs it has not served yet; 2 = the kiosks. `tab` is a numbered parameter.
+const isKiosk = (tab: string) => `EXISTS (SELECT 1 FROM tabs k WHERE k.id = ${tab} AND k.kiosk = 1)`;
+
 // Takes an alert slot if the limits allow one right now. Returns its owner_alerts id, or null.
 // tabId null = a digest: it answers only to the day's budget, because it is what reports the rounds the other
 // limits held back, and the cron sends at most one per run.
@@ -55,13 +61,13 @@ async function takeSlot(env: Env, tabId: string | null, now: number): Promise<nu
   const { results } = await env.DB.prepare(
     `INSERT INTO owner_alerts (kind, tab_id, newcomer, at)
      SELECT CASE WHEN ?1 IS NULL THEN 'digest' ELSE 'round' END, ?1, t.newcomer, ?2
-     FROM (SELECT ?1 IS NOT NULL AND NOT ${servedSql('?1')} AS newcomer) t
+     FROM (SELECT CASE WHEN ?1 IS NULL THEN 0 WHEN ${isKiosk('?1')} THEN 2 ELSE NOT ${servedSql('?1')} END AS newcomer) t
      WHERE (?1 IS NULL OR (
              (SELECT COUNT(*) FROM owner_alerts WHERE tab_id = ?1 AND at > ?3) < ?4
          AND (SELECT COUNT(*) FROM owner_alerts WHERE tab_id = ?1 AND at > ?5) < ?6
          AND (t.newcomer = 0 OR (
-               (SELECT COUNT(*) FROM owner_alerts WHERE newcomer = 1 AND at > ?5) < ?7
-           AND (SELECT COUNT(*) FROM owner_alerts WHERE newcomer = 1 AND at > ?10) < ?15))
+               (SELECT COUNT(*) FROM owner_alerts WHERE newcomer = t.newcomer AND at > ?5) < ?7
+           AND (SELECT COUNT(*) FROM owner_alerts WHERE newcomer = t.newcomer AND at > ?10) < ?15))
          AND (SELECT COUNT(*) FROM owner_alerts WHERE kind = 'round' AND at > ?8) < ?9))
        AND ((SELECT COUNT(*) FROM owner_alerts WHERE at > ?10) < ?11
          OR ((SELECT COUNT(*) FROM owner_alerts WHERE at > ?10) < ?12
@@ -84,10 +90,11 @@ interface Claim {
   settle: (result: Handover) => Promise<void>;
 }
 
-// Puts a round on the list, already claimed when it has an alert of its own on the way.
+// Puts a round on the list, already claimed when it has an alert of its own on the way. Kiosk rounds are named with
+// those of guests the bar has served, ahead of new tabs.
 const remember = (env: Env, round: { id: string; tab: { id: string } }, now: number, claim: string | null) => env.DB.prepare(
   `INSERT OR IGNORE INTO held_rounds (round_id, newcomer, at, claim, claimed_at)
-   SELECT ?1, NOT ${servedSql('?2')}, ?3, ?4, CASE WHEN ?4 IS NULL THEN NULL ELSE ?3 END`,
+   SELECT ?1, NOT (${isKiosk('?2')} OR ${servedSql('?2')}), ?3, ?4, CASE WHEN ?4 IS NULL THEN NULL ELSE ?3 END`,
 ).bind(round.id, round.tab.id, now, claim);
 
 // Claims held rounds and words as many of them as fit in `room` bytes. A round needs naming only while one of its

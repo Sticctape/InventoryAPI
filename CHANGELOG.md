@@ -12,12 +12,19 @@ with [their own changelog](https://github.com/Sticctape/sticctape.github.io/blob
 - **"Comes with" at the end of a line** lists what the change added besides code: a D1 migration (a database change), a secret
   (the name only, never the value), a setting in `wrangler.toml`, a cron or a rate limit. No such note means the Worker alone was enough.
 - **"Site half"** is the pull request for the pages that use it.
-- **Not in here, because it is still open:** pull request 25 (a kiosk tablet for guests, with D1 migration 0010). It is not part
-  of this release.
 
 ## [Unreleased]
 
-Empty. Everything merged so far is live.
+Nothing yet.
+
+## 2026-12-28, after the release
+
+Went live later the same day. The tag `v2026.12.28` does not have it.
+
+### Added
+
+- **A kiosk: guests order on a shared tablet by the bar, without a phone.** Staff switch it on. The tablet gets a key of its own that can send orders and nothing else, for 18 hours or until it is switched off. Every order is a tab of its own, marked as a kiosk order on the queue and on the owner's phone. ([#25](https://github.com/Sticctape/InventoryAPI/pull/25)) Site half: [27](https://github.com/Sticctape/sticctape.github.io/pull/27). Comes with D1 migration 0010, which has to be in place before the Worker.
+- **A real order can be tested after a deploy with one command.** `scripts/live-order.mjs` orders from a phone and from a kiosk on the live site and cleans up after itself. ([#25](https://github.com/Sticctape/InventoryAPI/pull/25))
 
 ## 2026-12-28
 
