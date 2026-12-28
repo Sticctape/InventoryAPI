@@ -24,6 +24,7 @@ Went live later the same day. The tag `v2026.12.28` does not have it.
 ### Added
 
 - **A kiosk: guests order on a shared tablet by the bar, without a phone.** Staff switch it on. The tablet gets a key of its own that can send orders and nothing else, for 18 hours or until it is switched off. Every order is a tab of its own, marked as a kiosk order on the queue and on the owner's phone. ([#25](https://github.com/Sticctape/InventoryAPI/pull/25)) Site half: [27](https://github.com/Sticctape/sticctape.github.io/pull/27). Comes with D1 migration 0010, which has to be in place before the Worker.
+- **A real order can be tested after a deploy with one command.** `scripts/live-order.mjs` orders from a phone and from a kiosk on the live site and cleans up after itself. ([#25](https://github.com/Sticctape/InventoryAPI/pull/25))
 
 ## 2026-12-28
 

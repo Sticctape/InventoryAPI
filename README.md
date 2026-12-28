@@ -774,6 +774,14 @@ Read-only unless `--pos` is passed (with `CUSTOMER_PASSWORD` it also tries one w
 `--pos` opens a tab named "Smoke test", sends one custom round (you get an ntfy), cancels it, and deletes the tab when
 `OWNER_PASSWORD` is set.
 
+After a change to ordering, `scripts/live-order.mjs` does more: it opens the bar, orders a menu drink from a phone and one from
+a kiosk, checks both on the queue, cancels them, deletes its tabs and closes the bar. It stops right away when the bar is
+already open. It takes the passwords from a file, so they don't have to be typed or shown:
+
+```bash
+node --env-file=<file with CUSTOMER_PASSWORD, STAFF_PASSWORD and OWNER_PASSWORD> scripts/live-order.mjs
+```
+
 ## Develop
 
 ```bash
