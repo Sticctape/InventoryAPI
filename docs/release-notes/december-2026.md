@@ -151,7 +151,8 @@ The version before this step is `0b77efd1`.
 
 Everything in this part goes away with it. What you notice most:
 
-- With Bar Assistant off, a freshly opened page has no order buttons again.
+- With Bar Assistant off, a freshly opened page keeps its order buttons for up to 7 days, from the saved copy that the newer version
+  left behind. After that they are gone again.
 - All the limits above. A new tab is a new creator allowance, and every round rings the phone until ntfy.sh stops at 250 a day.
 - Rounds that were waiting to be named in an alert are not named anymore. They are still in the queue.
 - For up to an hour, a tab with 5 or more recent wrong PINs is locked for everyone.
