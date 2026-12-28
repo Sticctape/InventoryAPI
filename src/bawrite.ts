@@ -4,6 +4,7 @@
 // cocktails.write, and the token's user must be an admin or general member of that bar. Required
 // fields are `name` and `instructions`; `ingredients` may be an empty array. It answers 201 with an
 // empty body and `Location: /api/cocktails/<slug>`, so the id is read back with GET (cocktails.read).
+import { barToday } from './dates';
 import type { Env } from './env';
 import type { ItemMessage, ItemRow } from './pos';
 import { parseCustom } from './pos';
@@ -34,7 +35,7 @@ const api = (env: Env, path: string) => `${env.BA_URL.replace(/\/$/, '')}/api${p
 
 export function draftCocktail(item: ItemRow, messages: ItemMessage[], tabName: string) {
   const c = parseCustom(item.custom);
-  const date = (item.completed_at ?? item.created_at).slice(0, 10);
+  const date = barToday(new Date(item.completed_at ?? item.created_at));
   const lines = [
     `Custom request from ${tabName}${item.for_name ? ` (for ${item.for_name})` : ''} on ${date}.`,
     c?.base ? `Base: ${c.base}` : null,

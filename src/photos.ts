@@ -271,7 +271,7 @@ export async function warmPhotos(env: Env): Promise<WarmResult> {
   let complete = true;
   for (let page = 1; page <= LIST_MAX_PAGES; page++) {
     let raw: any;
-    budget.left--; // at most one upstream request (edge-cache hits cost nothing, but count it anyway)
+    budget.left -= 3; // the read, and an edge cache call before and after it: those come out of the same 50
     try {
       raw = await baGet<any>(env, `/cocktails?bar_id=${encodeURIComponent(env.BA_BAR)}&include=images&per_page=${LIST_PAGE_SIZE}&page=${page}`);
     } catch {

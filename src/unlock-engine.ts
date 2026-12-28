@@ -198,6 +198,9 @@ export class BarEngine {
     const order = [...solo.keys()].sort((a, b) => solo.get(b)!.size - solo.get(a)!.size
       || (near.get(b) ?? 0) - (near.get(a) ?? 0) || label(a).localeCompare(label(b)));
 
+    // A bottle that adds nothing by itself is not in `order`: it comes after the ones that do.
+    const rank = (id: number) => (order.indexOf(id) + 1) || order.length + 1;
+
     const pool = new Set(both.keys());
     order.slice(0, 40).forEach((a, i) => { for (const b of order.slice(i + 1, 40)) pool.add(a < b ? `${a}+${b}` : `${b}+${a}`); });
     const pairs = [...pool].map(key => {
@@ -211,7 +214,7 @@ export class BarEngine {
       makeable_now: makeable,
       singles: order.slice(0, o.limit ?? 25).map(id => ({ ...this.bottle(id), unlocks: solo.get(id)!.size, drinks: this.list(solo.get(id)!, short) })),
       pairs: pairs.slice(0, o.pairLimit ?? 10).map(p => ({
-        bottles: p.ids.sort((a, b) => order.indexOf(a) - order.indexOf(b)).map(id => this.bottle(id)),
+        bottles: p.ids.sort((a, b) => rank(a) - rank(b)).map(id => this.bottle(id)),
         unlocks: p.drinks.size, only_together: p.only, drinks: this.list(p.drinks, short),
       })),
       next_three: this.nextThree(short, allowed, pairs.length ? pairs.slice(0, PAIRS_TRIED).map(p => p.ids) : order.slice(0, 1).map(id => [id])),

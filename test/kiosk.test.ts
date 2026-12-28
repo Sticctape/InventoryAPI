@@ -190,6 +190,17 @@ describe('ordering', () => {
     expect((await order(key, 'One more')).status).toBe(201);
   });
 
+  it('opens the tab again when it went away before the round was saved', async () => {
+    const { key } = await setUp();
+    const batch = env.DB.batch.bind(env.DB);
+    let first = true;
+    env.DB.batch = (async (stmts: any) => { if (first) { first = false; raw().exec('DELETE FROM tabs'); } return batch(stmts); }) as typeof env.DB.batch;
+    const r = await order(key, 'Mike');
+    expect(r.status).toBe(201);
+    expect(r.body.round.tab).toMatchObject({ name: 'Mike', kiosk: true });
+    expect([count('tabs'), count('rounds'), ntfy.length]).toEqual([1, 1, 1]);
+  });
+
   it('is limited per kiosk', async () => {
     const seen: string[] = [];
     env.ORDER_LIMITER = { limit: async ({ key }: { key: string }) => { seen.push(key); return { success: false }; } } as unknown as RateLimit;

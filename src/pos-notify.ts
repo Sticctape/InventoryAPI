@@ -1,6 +1,6 @@
 // POS v2 side effects: realtime events on the QueueHub, ntfy per round, Web Push to the tab's devices.
 // Fire-and-forget like notify.ts: callers hand the promise to waitUntil; failures are only logged.
-import { sendOwnerAlert } from './alerts';
+import { sendRoundAlert } from './alert-limits';
 import type { Env } from './env';
 import { broadcast, vapidKeys } from './notify';
 import { optionsText } from './item-options';
@@ -48,7 +48,7 @@ export function ntfyRoundMessage(round: Round): string {
 
 export async function ntfyRound(env: Env, round: Round): Promise<void> {
   const custom = round.items.some(i => i.type === 'custom');
-  await sendOwnerAlert(env, {
+  await sendRoundAlert(env, round, {
     title: custom ? 'New round - custom request' : 'New round',
     message: ntfyRoundMessage(round),
     priority: custom ? 'high' : 'default',

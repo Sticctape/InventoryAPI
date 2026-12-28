@@ -98,11 +98,14 @@ export function registerKioskRoutes(app: Hono<AppEnv>) {
     if (!name) items = 'Enter a name for the order';
     // The tab's id comes from the round's Idempotency-Key, so a retry finds the same tab and with it the same round.
     const tabId = (await sha256Hex(`${k.id}:${c.req.header('Idempotency-Key')?.trim() ?? ''}`)).slice(0, 16).toUpperCase();
+    const openTab = () => insertTab(c.env, { id: tabId, name, pin: null, kiosk: true });
     return submitRound(c, {
-      tabId, role: 'customer', limiterKey: `kiosk:${k.id}`, items,
-      openTab: () => insertTab(c.env, { id: tabId, name, pin: null, kiosk: true }),
+      tabId, role: 'customer', limiterKey: `kiosk:${k.id}`, items, openTab,
+      known: async () => true, // staff set it up, and it has the limits of its own above and below
       dropTab: () => dropUnusedTab(c.env, tabId),
       full: adding => tooManyWaiting(c.env, adding),
+      // A second request with the same key was refused and dropped the tab in between: open it again.
+      elsewhere: async () => { await openTab(); return tabId; },
     });
   });
 

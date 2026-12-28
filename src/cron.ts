@@ -1,5 +1,7 @@
 // Scheduled jobs. index.ts dispatches on event.cron.
+import { flushHeldRounds, pruneAlertLimits } from './alert-limits';
 import { resendHeldAlerts } from './alerts';
+import { pruneCreatorPool } from './creator-pool';
 import type { Env } from './env';
 import { autoCompleteReady, barState, closeNight, currentNight, getItem, isIdle, itemView, pruneOld } from './pos';
 import { emit, pushBarClosed } from './pos-notify';
@@ -43,7 +45,13 @@ export async function runPosCron(env: Env) {
 export async function runScheduled(cron: string, env: Env) {
   if (cron === POS_CRON) {
     const alerts = await resendHeldAlerts(env).catch(err => { console.error('Held alerts failed', err); return 0; });
-    return { pos: await runPosCron(env), alerts_resent: alerts };
+    // Before the POS jobs, so trouble there cannot keep the phone from hearing about waiting rounds.
+    await flushHeldRounds(env).catch(err => console.error('Held rounds alert failed', err));
+    const pos = await runPosCron(env);
+    for (const prune of [pruneAlertLimits, pruneCreatorPool]) {
+      await prune(env).catch(err => console.error('Pruning abuse limits failed', err));
+    }
+    return { pos, alerts_resent: alerts };
   }
   if (cron === RATINGS_CRON) return { ratings: await syncRatings(env) };
   return { photos: await warmPhotos(env) };

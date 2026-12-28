@@ -7,7 +7,7 @@ import type { Env, Role } from './env';
 import { type DrinkOptions, type OptionsView, optionsView, parseStored } from './item-options';
 import { newId } from './nights';
 import { type PartyInfo, livePartyInfo } from './parties';
-import { PIN_IP_WINDOW_MS, PIN_LOCK_WINDOW_MS, type TabRow, drinksTonight } from './tabs';
+import { PIN_IP_WINDOW_MS, PIN_LOCK_WINDOW_MS, type TabRow, drinksTonight, getTab } from './tabs';
 
 export type ItemStatus = 'received' | 'making' | 'needs_reply' | 'ready' | 'completed' | 'declined' | 'cancelled';
 export type Actor = Role | 'guest' | 'system';
@@ -255,7 +255,7 @@ async function inChunks<T>(ids: string[], fetch: (chunk: string[], marks: string
 
 export async function messagesFor(env: Env, itemIds: string[]): Promise<Map<string, ItemMessage[]>> {
   const rows = await inChunks(itemIds, async (chunk, marks) => (await env.DB.prepare(
-    `SELECT item_id, from_side, body, at FROM item_messages WHERE item_id IN (${marks}) ORDER BY id`,
+    `SELECT item_id, from_side, body, at FROM item_messages WHERE item_id IN (${marks}) ORDER BY item_id, id`,
   ).bind(...chunk).all<{ item_id: string; from_side: 'bar' | 'guest'; body: string; at: string }>()).results);
   const out = new Map<string, ItemMessage[]>();
   for (const r of rows) {
@@ -301,17 +301,17 @@ export async function itemView(env: Env, r: ItemRow): Promise<Item> {
   return serializeItem(r, (await messagesFor(env, [r.id])).get(r.id) ?? []);
 }
 
-// Rounds with their items, messages and tab summary, in the order given.
-export async function hydrateRounds(env: Env, rounds: RoundRow[]): Promise<Round[]> {
+// Rounds with their items, messages and tab summary, in the order given. `counted`: tonight's drinks per tab, when known.
+export async function hydrateRounds(env: Env, rounds: RoundRow[], counted?: Map<string, number>): Promise<Round[]> {
   if (!rounds.length) return [];
   const items = await inChunks(rounds.map(r => r.id), async (chunk, marks) => (await env.DB.prepare(
-    `SELECT * FROM items WHERE round_id IN (${marks}) ORDER BY position`,
+    `SELECT * FROM items WHERE round_id IN (${marks}) ORDER BY round_id, position`,
   ).bind(...chunk).all<ItemRow>()).results);
   const tabs = await inChunks(rounds.map(r => r.tab_id), async (chunk, marks) => (await env.DB.prepare(
     `SELECT * FROM tabs WHERE id IN (${marks})`,
   ).bind(...chunk).all<TabRow>()).results);
   const messages = await messagesFor(env, items.map(i => i.id));
-  const drinks = await drinksTonight(env, tabs.map(t => t.id));
+  const drinks = counted ?? await drinksTonight(env, tabs.map(t => t.id));
   const tabById = new Map(tabs.map(t => [t.id, t]));
   const byRound = new Map<string, Item[]>();
   for (const i of items) {
@@ -341,16 +341,34 @@ const HAS_OPEN = `EXISTS (SELECT 1 FROM items i WHERE i.round_id = r.id AND i.st
 // A guest's "on the way" round: still has an open item and belongs to the night that is open now.
 const IS_LIVE = `(${HAS_OPEN} AND r.night_id IN (${OPEN_NIGHTS}))`;
 
+const compare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+
 // Staff queue: open rounds (priority first, then oldest) and the last finished rounds of the night.
+// Every order and status change makes each queue screen ask again, and D1 bills every row it reads or sorts. So
+// this reads the night's items once and groups them here, instead of asking SQL to look into every round.
 export async function queueRounds(env: Env, nightId: string) {
-  const open = (await env.DB.prepare(
-    `SELECT r.* FROM rounds r WHERE r.night_id = ? AND ${HAS_OPEN} ORDER BY r.priority DESC, r.created_at ASC`,
-  ).bind(nightId).all<RoundRow>()).results;
-  const done = (await env.DB.prepare(
-    `SELECT r.* FROM rounds r WHERE r.night_id = ? AND NOT ${HAS_OPEN}
-     ORDER BY (SELECT MAX(status_at) FROM items i WHERE i.round_id = r.id) DESC LIMIT ?`,
-  ).bind(nightId, DONE_ROUNDS_IN_QUEUE).all<RoundRow>()).results;
-  return { open: await hydrateRounds(env, open), done: await hydrateRounds(env, done) };
+  const items = (await env.DB.prepare('SELECT round_id, tab_id, status, status_at, created_at FROM items WHERE night_id = ?')
+    .bind(nightId).all<Pick<ItemRow, 'round_id' | 'tab_id' | 'status' | 'status_at' | 'created_at'>>()).results;
+  const rounds = new Map<string, { open: boolean; last: string; at: string }>();
+  const drinks = new Map<string, number>();
+  for (const i of items) {
+    const r = rounds.get(i.round_id) ?? { open: false, last: '', at: i.created_at };
+    r.open ||= OPEN_STATUSES.includes(i.status);
+    if (i.status_at > r.last) r.last = i.status_at;
+    rounds.set(i.round_id, r);
+    if (i.status !== 'declined' && i.status !== 'cancelled') drinks.set(i.tab_id, (drinks.get(i.tab_id) ?? 0) + 1);
+  }
+  const open = [...rounds].filter(([, r]) => r.open).map(([id]) => id);
+  const done = [...rounds].filter(([, r]) => !r.open)
+    .sort(([x, a], [y, b]) => compare(b.last, a.last) || compare(a.at, b.at) || compare(x, y))
+    .slice(0, DONE_ROUNDS_IN_QUEUE).map(([id]) => id);
+  const rows = new Map((await inChunks([...open, ...done], async (chunk, marks) => (await env.DB.prepare(
+    `SELECT * FROM rounds WHERE id IN (${marks})`,
+  ).bind(...chunk).all<RoundRow>()).results)).map(r => [r.id, r]));
+  const pick = (ids: string[]) => ids.flatMap(id => rows.get(id) ?? []); // a tab deleted meanwhile takes its rounds along
+  const first = pick(open).sort((a, b) => b.priority - a.priority || compare(a.created_at, b.created_at) || compare(a.id, b.id));
+  const all = await hydrateRounds(env, [...first, ...pick(done)], drinks);
+  return { open: all.slice(0, first.length), done: all.slice(first.length) };
 }
 
 // A guest's rounds: live ones (open item, current open night; oldest first) and everything else
@@ -367,10 +385,11 @@ export async function roundsForTab(env: Env, tabId: string) {
   const done = await inChunks(nights.map(n => n.night_id), async (chunk, marks) => (await env.DB.prepare(
     `SELECT r.* FROM rounds r WHERE r.tab_id = ? AND r.night_id IN (${marks}) AND NOT ${IS_LIVE} ORDER BY r.created_at DESC`,
   ).bind(tabId, ...chunk).all<RoundRow>()).results);
-  const hydrated = await hydrateRounds(env, done);
+  const all = await hydrateRounds(env, [...open, ...done]);
+  const past = all.slice(open.length);
   return {
-    open: await hydrateRounds(env, open),
-    history: nights.map(n => ({ night_id: n.night_id, opened_at: n.opened_at, rounds: hydrated.filter(r => r.night_id === n.night_id) })),
+    open: all.slice(0, open.length),
+    history: nights.map(n => ({ night_id: n.night_id, opened_at: n.opened_at, rounds: past.filter(r => r.night_id === n.night_id) })),
   };
 }
 
@@ -390,7 +409,8 @@ export interface NewItem {
 
 export type CreateRoundResult =
   | { ok: true; created: boolean; round: RoundRow }
-  | { ok: false; code: 'closed' | 'paused' | 'unavailable' | 'custom_limit' | 'too_many_open' | 'conflict' };
+  | { ok: false; code: 'closed' | 'paused' | 'unavailable' | 'custom_limit' | 'conflict' | 'tab_gone' }
+  | { ok: false; code: 'too_many_open'; open: number };
 
 export async function roundByKey(env: Env, tabId: string, key: string) {
   return env.DB.prepare('SELECT * FROM rounds WHERE tab_id = ? AND idempotency_key = ?').bind(tabId, key).first<RoundRow>();
@@ -408,6 +428,7 @@ export async function openCounts(env: Env, tabId: string) {
 // Inserts the round and its items in one transaction. The insert itself re-checks that the night is
 // open and not paused, that no slug got 86'd, and the per-tab limits, so a race between the checks in
 // the route and this write cannot slip past them. A duplicate idempotency key returns the original.
+// tab_gone: the owner deleted the tab, or merged it into another one, after it was read.
 export async function createRound(env: Env, o: {
   night: NightRow; tabId: string; role: Role; key: string; items: NewItem[]; exemptFromCap: boolean;
 }): Promise<CreateRoundResult> {
@@ -443,8 +464,15 @@ export async function createRound(env: Env, o: {
   });
   try {
     const res = await env.DB.batch(stmts);
-    if ((res[0]?.meta.changes ?? 0) === 1) return { ok: true, created: true, round: (await getRound(env, id))! };
+    if ((res[0]?.meta.changes ?? 0) === 1) {
+      const round = await getRound(env, id);
+      return round ? { ok: true, created: true, round } : { ok: false, code: 'tab_gone' };
+    }
   } catch (err) {
+    // The database can save the round and lose the answer. It counts as made here, or nobody would announce it: the phone's retry finds it and stays quiet.
+    const saved = await getRound(env, id).catch(() => null);
+    if (saved) return { ok: true, created: true, round: saved };
+    if (/FOREIGN KEY/i.test(String(err)) && !(await getTab(env, o.tabId))) return { ok: false, code: 'tab_gone' };
     if (!/UNIQUE/i.test(String(err))) throw err;
     const existing = await roundByKey(env, o.tabId, o.key);
     if (existing) return { ok: true, created: false, round: existing };
@@ -458,7 +486,7 @@ export async function createRound(env: Env, o: {
   if (o.items.some(i => i.cocktail_slug && out.has(i.cocktail_slug))) return { ok: false, code: 'unavailable' };
   const counts = await openCounts(env, o.tabId);
   if (counts.customs + customs > MAX_OPEN_CUSTOM_PER_TAB) return { ok: false, code: 'custom_limit' };
-  if (!o.exemptFromCap && counts.items + o.items.length > MAX_OPEN_ITEMS_PER_TAB) return { ok: false, code: 'too_many_open' };
+  if (!o.exemptFromCap && counts.items + o.items.length > MAX_OPEN_ITEMS_PER_TAB) return { ok: false, code: 'too_many_open', open: counts.items };
   return { ok: false, code: 'conflict' };
 }
 

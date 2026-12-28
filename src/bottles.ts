@@ -252,11 +252,26 @@ export async function updateBottle(env: Env, id: string, version: number, input:
     args.push(typeof v === 'boolean' ? Number(v) : v);
   }
   if (input.ingredient_id !== undefined) { sets.push('ingredient_name = ?'); args.push(ingredient); }
-  // Correcting the size keeps the bottle as full as it looked. (SET reads the old size_ml.)
-  if (input.size_ml !== undefined) { sets.push('level_ml = CAST(ROUND(level_ml * 1.0 * ? / size_ml) AS INTEGER)'); args.push(input.size_ml); }
-  const r = await env.DB.prepare(`UPDATE bottles SET ${[...sets, 'version = version + 1', 'updated_at = ?'].join(', ')} WHERE id = ? AND version = ?`)
-    .bind(...args, new Date().toISOString(), id, version).run();
-  return (r.meta?.changes ?? 0) === 1;
+  const at = new Date().toISOString();
+  const first = [];
+  if (input.size_ml !== undefined) {
+    // Correcting the size keeps the bottle as full as it looked. The pours taken from it shrink or grow along, or an undo
+    // would put back more than fits and make a spare that never existed. One that comes to less than 1 ml is dropped for the same reason.
+    // These read the old size, so they go first.
+    sets.push('level_ml = CAST(ROUND(level_ml * 1.0 * ? / size_ml) AS INTEGER)');
+    args.push(input.size_ml);
+    first.push(
+      env.DB.prepare('DELETE FROM stock_moves WHERE bottle_id = ? AND ml * 1.0 * ? < (SELECT size_ml FROM bottles WHERE id = ? AND version = ?)')
+        .bind(id, input.size_ml, id, version),
+      env.DB.prepare(
+        `UPDATE stock_moves SET ml = CAST(ml * 1.0 * ? / b.size_ml AS INTEGER) FROM bottles b
+         WHERE b.id = stock_moves.bottle_id AND b.id = ? AND b.version = ? AND b.size_ml <> ?`,
+      ).bind(input.size_ml, id, version, input.size_ml));
+  }
+  const res = await env.DB.batch([...first,
+    env.DB.prepare(`UPDATE bottles SET ${[...sets, 'version = version + 1', 'updated_at = ?'].join(', ')} WHERE id = ? AND version = ?`)
+      .bind(...args, at, id, version)]);
+  return (res.at(-1)?.meta?.changes ?? 0) === 1;
 }
 
 /** Level in quarters of the bottle, 0 to 4. */

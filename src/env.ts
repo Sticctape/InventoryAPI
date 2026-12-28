@@ -56,6 +56,11 @@ export interface Env {
   SPOTIFY_CLIENT_ID?: string;
   SPOTIFY_CLIENT_SECRET?: string;
 
+  // Abuse limits (migration 0016). "off" puts that one limit back to how it was; see README "Abuse limits".
+  PIN_CODE_LOCK_FAILURES?: string;       // wrong PINs per tab code per hour from everyone together (default 10)
+  ALERT_LIMITS?: string;                 // phone alerts for new rounds
+  CREATOR_GUEST_POOL?: string;           // the creator's shared pool for guests the bar has not served yet
+
   // Web Push to guests (push endpoints return 503 when these are unset).
   VAPID_PUBLIC_KEY?: string;      // base64url, 65-byte uncompressed P-256 point
   VAPID_PRIVATE_KEY?: string;     // base64url, 32-byte private scalar

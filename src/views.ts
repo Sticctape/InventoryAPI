@@ -41,6 +41,12 @@ const dilutionOf = (method: any): number | null => {
   return typeof n === 'number' && Number.isFinite(n) && n >= 0 && n <= 100 ? n : null;
 };
 
+// Bar Assistant sends these three texts escaped for HTML (Laravel's e()), so "Cody's" arrives as "Cody&#039;s". Ours are plain
+// text that every page escapes or prints as text itself. One pass only: a literal "&amp;lt;" must not become a tag.
+const CHARS: Record<string, string> = { '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&#039;': "'" };
+const plain = (text: unknown): string | null =>
+  (text == null ? null : String(text).replace(/&(?:amp|lt|gt|quot|#039);/g, e => CHARS[e]!));
+
 // Normalize a Bar Assistant v6 cocktail resource (authenticated or public shape).
 export function fromBa(c: any): Cocktail {
   const slug = String(c.slug);
@@ -49,15 +55,15 @@ export function fromBa(c: any): Cocktail {
   return {
     slug,
     name: String(c.name ?? ''),
-    description: c.description ?? null,
+    description: plain(c.description),
     // Never the Bar Assistant URL: photos go through /api/v2/photos so BA stays private.
     image: photo && slugOk ? photoPath(slug, photo.id, photoVersion(photo)) : null,
     thumb: photo && slugOk ? photoPath(slug, photo.id, photoVersion(photo), 'thumb') : null,
     placeholder: typeof photo?.placeholder_hash === 'string' && photo.placeholder_hash.length <= 200 ? photo.placeholder_hash : null,
     tags: Array.isArray(c.tags) ? c.tags.map((t: any) => String(nameOf(t) ?? '')) : [],
     in_stock: Boolean(c.in_bar_shelf),
-    instructions: c.instructions ?? null,
-    garnish: c.garnish ?? null,
+    instructions: plain(c.instructions),
+    garnish: plain(c.garnish),
     glass: nameOf(c.glass),
     method: nameOf(c.method),
     dilution_percentage: dilutionOf(c.method),

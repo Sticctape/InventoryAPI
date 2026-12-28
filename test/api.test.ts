@@ -50,6 +50,25 @@ describe('auth', () => {
     expect(await (await call('GET', '/me', undefined, token)).json()).toEqual({ role: null });
   });
 
+  it('lets nobody keep a copy of an answer unless the route says so', async () => {
+    const cc = async (method: string, path: string, body?: unknown, token?: string, headers?: Record<string, string>) =>
+      (await call(method, path, body, token, headers)).headers.get('Cache-Control');
+    const { token } = await login('cus');
+    expect(await cc('POST', '/login', { password: 'own' })).toBe('no-store'); // holds the token
+    expect(await cc('GET', '/me', undefined, token)).toBe('no-store');
+    expect(await cc('HEAD', '/me', undefined, token)).toBe('no-store');
+    expect(await cc('POST', '/queue/ticket', undefined, token)).toBe('no-store');
+    expect(await cc('GET', '/nope')).toBe('no-store');
+    expect(await cc('GET', '/me', undefined, undefined, { Origin: 'https://evil.test' })).toBe('no-store');
+    // Unchanged: what may be cached, and the preflight, which has its own max-age.
+    expect(await cc('GET', '/menu')).toBe('public, max-age=15');
+    expect(await cc('HEAD', '/menu')).toBe('public, max-age=15');
+    expect(await cc('GET', '/cocktails')).toBe('public, max-age=300');
+    expect(await cc('GET', '/shelf')).toBe('public, max-age=60');
+    const preflight = await call('OPTIONS', '/me', undefined, undefined, { 'Access-Control-Request-Method': 'GET' });
+    expect([preflight.status, preflight.headers.get('Cache-Control'), preflight.headers.get('Access-Control-Max-Age')]).toEqual([204, null, '600']);
+  });
+
   it('blocks disallowed origins', async () => {
     expect((await call('GET', '/me', undefined, undefined, { Origin: 'https://evil.test' })).status).toBe(403);
   });
@@ -148,6 +167,12 @@ describe('bar', () => {
     expect((await call('POST', '/orders', { name: 'A', cocktail: 'final-ward-1' }, owner)).status).toBe(404);
     expect((await call('GET', '/orders/mine', undefined, owner)).status).toBe(404);
   });
+});
+
+it("reads Bar Assistant's HTML-escaped texts as plain text, once", () => {
+  const c = fromBa({ ...SPEC_COCKTAIL, description: 'Cody&#039;s &quot;house&quot; pour', garnish: 'Orange &amp; clove', instructions: 'Stir &lt; 30 s. &amp;lt;b&amp;gt;' });
+  expect([c.description, c.garnish, c.instructions]).toEqual([`Cody's "house" pour`, 'Orange & clove', 'Stir < 30 s. &lt;b&gt;']);
+  expect(fromBa({ ...SPEC_COCKTAIL, description: "Cody's & co", garnish: null })).toMatchObject({ description: "Cody's & co", garnish: null });
 });
 
 describe('fromBa dilution', () => {

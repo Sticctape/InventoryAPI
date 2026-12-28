@@ -1,6 +1,6 @@
 // Bar Assistant's ingredients and which are in stock, for linking bottles and for marking one in or out.
 // Not baGet: its edge copy could bring back the old stock for two minutes after we changed it.
-import { BarAssistantError, baHeaders } from './ba';
+import { BA_TIMING, BarAssistantError, baHeaders } from './ba';
 import type { Env } from './env';
 
 export interface BaIngredient { id: number; name: string; in_stock: boolean }
@@ -22,7 +22,9 @@ async function readAll(env: Env, filter: string): Promise<{ id: number; name: st
   for (let page = 1; page <= MAX_PAGES; page++) {
     let r: Response;
     try {
-      r = await fetch(`${base(env)}/ingredients?${filter}per_page=${PAGE_SIZE}&page=${page}`, { headers: baHeaders(env), redirect: 'manual' });
+      r = await fetch(`${base(env)}/ingredients?${filter}per_page=${PAGE_SIZE}&page=${page}`, {
+        headers: baHeaders(env), redirect: 'manual', signal: AbortSignal.timeout(BA_TIMING.timeoutMs),
+      });
     } catch {
       throw new BarAssistantError(502, 'Bar Assistant unreachable');
     }

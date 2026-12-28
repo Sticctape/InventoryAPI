@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { app } from '../src/app';
 import { runPosCron } from '../src/cron';
 import type { Env } from '../src/env';
-import { planPours, pourMl, syncStock } from '../src/stock';
+import { catchUpStock, planPours, pourMl, syncStock, wantedPour } from '../src/stock';
 import { MENU, SPEC_COCKTAIL, makeEnv } from './helpers';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -269,6 +269,40 @@ describe('a recount wins', () => {
     expect(itemNow(id!).poured).toBe(SLUG);
   });
 
+  it('correcting the size takes the poured amounts along, saving the form without touching it changes nothing', async () => {
+    const rye = bottle(RYE, 1000, { size: 1000 });
+    const [id] = await order(menuItem);
+    await to(id!, 'ready');
+    const shown = async () => (await api('GET', '/bottles', undefined, owner)).body.bottles.find((b: any) => b.id === rye);
+    const save = async (extra: object) => {
+      const { version, size_ml, spares } = await shown(); // the form always sends the size
+      expect((await api('PATCH', `/bottles/${rye}`, { version, size_ml, spares, ...extra }, owner)).status).toBe(200);
+    };
+    await save({ notes: 'top shelf' });
+    expect(await shown()).toMatchObject({ level_ml: 977, pours: 1 });
+    await to(id!, 'making');
+    expect(row(rye)).toEqual({ level_ml: 1000, spares: 0 });
+    await to(id!, 'ready');
+    await save({ size_ml: 750 });
+    expect(await shown()).toMatchObject({ level_ml: 733, pours: 1 }); // still a guess, so still on the recount list
+    tick();
+    await to(id!, 'making');
+    expect(row(rye)).toEqual({ level_ml: 750, spares: 0 }); // not a spare that never existed
+    await to(id!, 'ready');
+    expect(row(rye)).toEqual({ level_ml: 727, spares: 0 }); // one drink, one pour
+  });
+
+  it('a size typed far too big and then corrected: taking the drinks back fills the bottle, and makes no spare', async () => {
+    const rye = bottle(RYE, 20000, { size: 20000 });
+    const ids = await order(menuItem, menuItem, menuItem);
+    for (const id of ids) await to(id, 'ready');
+    const { version } = (await api('GET', '/bottles', undefined, owner)).body.bottles.find((b: any) => b.id === rye);
+    expect((await api('PATCH', `/bottles/${rye}`, { version, size_ml: 375 }, owner)).status).toBe(200);
+    for (const id of ids) await to(id, 'making');
+    expect(row(rye).spares).toBe(0);
+    expect(row(rye).level_ml).toBeGreaterThanOrEqual(373); // three pours of less than 1 ml each
+  });
+
   it('"looks right" keeps the estimate and starts the count over; uncounted bottles have nothing to confirm', async () => {
     const [rye, fresh] = [bottle(RYE, 750), bottle(CAMPARI, null)];
     const [id] = await order(menuItem);
@@ -334,6 +368,78 @@ describe('never in the way', () => {
   });
 });
 
+describe('catching up', () => {
+  const cron = async (times = 3) => { for (let k = 0; k < times; k++) await runPosCron(env); };
+
+  it('counts what was really made when the first recount failed', async () => {
+    recipes.set('boulevardier-1', { ...SPEC_COCKTAIL, id: 43, slug: 'boulevardier-1', name: 'Boulevardier', ingredients: [{ ingredient: { id: CAMPARI }, amount: 30, units: 'ml' }] });
+    const [rye, campari] = [bottle(RYE, 750), bottle(CAMPARI, 500)];
+    const [id] = await order(menuItem);
+    await to(id!, 'ready');
+    // The route's own lookup works, then the homelab drops out before the bottles are counted.
+    const online = globalThis.fetch;
+    let gone = true;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (gone && String(input).endsWith('/cocktails/boulevardier-1')) throw new TypeError('offline');
+      return online(input, init);
+    });
+    expect((await api('POST', `/items/${id}/made`, { slug: 'boulevardier-1' })).status).toBe(200);
+    expect([level(rye), level(campari)]).toEqual([727, 500]);
+    gone = false;
+    await cron();
+    expect([level(rye), level(campari)]).toEqual([750, 470]);
+  });
+
+  it('counts a drink that was made while the homelab was down and then declined, once', async () => {
+    const rye = bottle(RYE, 750);
+    const [id] = await order(menuItem);
+    down = true;
+    await to(id!, 'ready');
+    await to(id!, 'declined');
+    down = false;
+    await cron();
+    expect(level(rye)).toBe(727);
+    await to(id!, 'received'); // reopened: not made after all
+    expect(level(rye)).toBe(750);
+  });
+
+  it('never counts a drink that was declined before it was made, or after Ready was taken back', async () => {
+    const rye = bottle(RYE, 750);
+    const [a, b] = await order(menuItem, menuItem);
+    await to(a!, 'making');
+    await to(a!, 'declined');
+    down = true;
+    await to(b!, 'ready');
+    await to(b!, 'making');
+    await to(b!, 'declined');
+    down = false;
+    await cron();
+    expect(level(rye)).toBe(750);
+  });
+
+  // Three drinks that are looked at on every run and never settle would keep all others from being counted.
+  it('looks at exactly the drinks that need it, and never again once they are settled', async () => {
+    const [id] = await order(menuItem);
+    const set = raw().prepare('UPDATE items SET status = ?, cocktail_slug = ?, made_slug = ?, made_name = ?, ready_at = ?, poured = ? WHERE id = ?');
+    let looked = 0;
+    for (const status of ['received', 'making', 'needs_reply', 'ready', 'completed', 'declined', 'cancelled']) {
+      for (const slug of [SLUG, null]) for (const made of ['deleted-9', '', null]) for (const name of ['Something else', '', null]) {
+        for (const ready of [new Date().toISOString(), null]) for (const poured of [SLUG, 'deleted-9', '', null]) {
+          set.run(status, slug, made, name, ready, poured, id!);
+          const what = JSON.stringify([status, slug, made, name, ready, poured]);
+          const want = wantedPour(itemNow(id!));
+          expect(await catchUpStock(env), what).toBe(want === undefined || want === poured ? 0 : 1);
+          if (want !== undefined) expect(itemNow(id!).poured, what).toBe(want);
+          else expect(itemNow(id!).poured, what).toBe(poured);
+          expect(await catchUpStock(env), `${what} again`).toBe(0);
+          looked++;
+        }
+      }
+    }
+    expect(looked).toBe(7 * 2 * 3 * 3 * 2 * 4);
+  });
+});
+
 describe('running low', () => {
   const low = async () => (await api('GET', '/queue?v=2')).body.low;
 
@@ -355,6 +461,31 @@ describe('running low', () => {
     expect(await low()).toEqual([]); // one nobody counted could be full
     raw().prepare('DELETE FROM bottles WHERE id = ?').run(second);
     await api('POST', `/bottles/${rye}/level`, { level: 4 }, owner);
+    expect(await low()).toEqual([]);
+  });
+
+  it('still warns after the tab that drank it is deleted, but not on the next night', async () => {
+    bottle(RYE, 40);
+    const [id] = await order(menuItem);
+    await to(id!, 'ready');
+    const warning = [{ name: 'Rye', empty: false }];
+    expect(await low()).toEqual(warning);
+    expect((await api('DELETE', `/tabs/${itemNow(id!).tab_id}`, undefined, owner)).status).toBe(200);
+    expect(await low()).toEqual(warning);
+    await api('POST', '/bar/close', { open_items: 'complete' });
+    tick();
+    await api('POST', '/bar/open');
+    expect(await low()).toEqual([]);
+  });
+
+  it('leaves a drink finished at closing time, and counted after the next night opened, out of that night', async () => {
+    const rye = bottle(RYE, 40);
+    await order(menuItem);
+    await api('POST', '/bar/close', { open_items: 'complete' });
+    tick();
+    await api('POST', '/bar/open');
+    await runPosCron(env);
+    expect(level(rye)).toBe(17);
     expect(await low()).toEqual([]);
   });
 
