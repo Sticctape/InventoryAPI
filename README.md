@@ -499,9 +499,9 @@ is, unopened spares and a photo. Bar Assistant still decides which ingredients a
   (checked 2026-12-23), so this would hand a full-access token to a public Worker. Leave it unset unless that changes.
 - `src/ba-shelf.ts` is the one place that writes stock. It also drops the creator's cached shelf list.
 
-Deploy: `npx wrangler d1 migrations apply streeter-api --remote` (0006 only adds a table) before `npm run deploy`. Then bring
-the old catalog over with `node scripts/import-bottles.mjs`, which is a dry run until you add `--write`. It uses wrangler's
-login and leaves levels and links for the owner to set.
+Deploy: `npx wrangler d1 migrations apply streeter-api --remote` (0006 only adds a table) before `npm run deploy`. The old
+catalog was brought over on 2026-12-23 with `scripts/import-bottles.mjs`. Don't run that with `--write` again: it would add back
+imported bottles that were deleted since. It stops working when the old bottle database is deleted, planned for 2027-01-02.
 
 ### Stock countdown
 
