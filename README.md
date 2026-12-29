@@ -42,7 +42,7 @@ Bump `<ROLE>_TOKEN_VERSION` to sign out everyone with that role.
 | GET | `/me` | anyone | current role |
 | GET | `/bar` | public | `name`, `subtitle`, `description`, `open` |
 | GET | `/menu` | public | tonight's menu: the party or season that is on (see "Seasonal and party menus"), else BA's; each cocktail filtered by role |
-| GET | `/cocktails` | public | `q`, `ingredient`, `tag`/`glass`/`method`/`collection` (numeric ids), `in_stock`, `sort`, `page`; 24 per page |
+| GET | `/cocktails` | public | `q`, `ingredient`, `tag`/`glass`/`method`/`collection` (numeric ids), `in_stock=true` (only what we can make right now, see "Off-menu drinks"), `sort`, `page`; 24 per page |
 | GET | `/cocktails/:slug` | public | filtered by role; spec roles also get `dilution_percentage` from the BA method (batch calculator), as on every route that returns cocktails |
 | GET | `/featured` | public | the drink of the week, or null; see "Drink of the week" |
 | GET | `/song-art/:code` | whoever has the code (signed-in people get it) | cover of the song playing now; see "Now playing" |
@@ -55,7 +55,7 @@ Bump `<ROLE>_TOKEN_VERSION` to sign out everyone with that role.
 | GET | `/photos/:slug/:imageId-:version[/thumb]` | public | cocktail photo (full size or BA's ~400px webp thumb); see "Cocktail photos" |
 
 `GET /bar` also returns the POS v2 bar-night state (`night_id`, `opened_at`, `paused`, `pause_message`, `eighty_six`)
-and the live `party` (or null), and
+the live `party` (or null) and `off_menu` (see "Off-menu drinks"), and
 every cocktail in `GET /menu` carries `eighty_six: boolean`. `POST /push/subscribe` with an `X-Tab-Key` header
 binds the subscription to that tab (it then outlives the login, 30 days). The staff-only endpoints above
 (`/bar/open`, `/bar/close`, `/queue`, `/queue/ticket`) answer 401 when not signed in and 403 when signed in without a
@@ -98,6 +98,7 @@ All POS responses are `Cache-Control: no-store`; errors are `{ error, code, ... 
 | POST | `/rounds/:id/priority` | staff | `{ priority }` |
 | POST | `/items/:id/save-to-ba` | owner | completed custom -> draft cocktail in `BA_DRAFT_BAR` (needs `BA_WRITE_TOKEN`, else 503) |
 | POST | `/bar/pause` | staff | `{ paused, message? }` |
+| POST | `/bar/off-menu` | staff | `{ on }`: whether guests may order what isn't on tonight's menu; see "Off-menu drinks" |
 | POST | `/menu/86` | staff | `{ slug, out }` per night |
 | POST | `/bar/close` | staff | `{ open_items?: 'cancel'\|'complete' }`; open items and no choice -> 409 `open_items`. No body at all closes and cancels leftovers |
 | GET | `/stats/nights`, `/stats/nights/:id`, `/stats/export.csv?night=<id>` or `?from=&to=` | owner | per-night summary and CSV (formula-injection safe). `night` wins over from/to. `from`/`to` are full ISO instants or `YYYY-MM-DD` (UTC; a bare `to` date includes that whole day); bounds compare against the item's `created_at` |
@@ -106,7 +107,7 @@ All POS responses are `Cache-Control: no-store`; errors are `{ error, code, ... 
 every refusal below re-checks the key first, so a parallel retry gets the round rather than an error (replays never
 count against the rate limits);
 bar open (409 `closed`); not paused (409 `paused`); `ORDER_LIMITER` per tab and, for guests the bar has not served yet, `ORDER_IP_LIMITER` per IP (429
-`rate_limited`); every menu slug on tonight's menu and not 86'd (409 `unavailable` with `items`/`names`, whole round
+`rate_limited`); every drink on tonight's menu, or one we can make while off-menu orders are on, and not 86'd (409 `unavailable` with `items`/`names`, whole round
 rejected); every drink option still offered (409 `option_unavailable`, same extras); at most 1 open custom per tab (409 `custom_limit`); at most 8 open items per tab, staff/owner exempt (429
 `too_many_open`). The insert itself re-checks open/paused/86/limits in SQL, so a race between the checks and the write
 cannot slip through. Customs never need Bar Assistant, so they work while the homelab is down. If the owner merges the
@@ -151,6 +152,35 @@ Every answer except the WebSocket upgrade carries `X-Content-Type-Options: nosni
 Content Security Policy (`src/security.ts`), so an answer opened as a page can't load anything or be shown in a frame. Photos
 and song covers have their own policy, set in `src/photos.ts`.
 
+### Off-menu drinks
+
+A guest can order any drink the bar can make, not only what is on tonight's menu (`src/can-make.ts`, migration 0018).
+
+- **The switch:** `GET /bar` has `off_menu: boolean`, and `POST /bar/off-menu { on }` changes it (staff and owner, also while the
+  bar is closed). It starts on and stays as it is from night to night. Everyone gets `bar.updated`. It lives in the `settings`
+  table; when that can't be read it counts as off, so trouble there costs the extra drinks and nothing else.
+- **What we can make:** Bar Assistant says its shelf covers the drink, and no ingredient depends on a bottle that is finished
+  going by our own count (level 0, no spares; `/bottles`). Another bottle of the same ingredient, or of a more specific one, keeps
+  the drink on. A bottle counted
+  under one spelling is finished under the other one too, as with the swaps in "Drink options". A category that is in stock as
+  well ("Gin" next to "Tanqueray") doesn't keep a drink on once its last bottle is finished, unless we count a bottle under that
+  name. The substitutes a recipe lists are not in Bar Assistant's list of cocktails, so we can't see them: a drink that is only
+  covered by one goes by Bar Assistant's word alone, and a finished bottle takes its drink off even if a substitute is there.
+- **`in_stock`** in `GET /cocktails` and `GET /cocktails/:slug` is that same answer, and so is the `in_stock=true` filter. A page
+  can go by `off_menu`, `in_stock` and `eighty_six`, and `POST /rounds` checks all three again. Only if it can't be worked out is
+  `in_stock` Bar Assistant's own, and then off-menu orders are refused.
+- **Ordering** is a normal menu item in `POST /rounds`. Pause and 86 work as for any other drink. There are no options ("less
+  sweet"), only the note. Drinks on tonight's menu are not checked against the shelf, that is still the bartender's call.
+- **Kiosk:** `POST /kiosk/rounds` keeps to tonight's menu.
+- The list is kept in KV (`can-make`). Whoever asks when it is older than 5 minutes still gets it, and a new one is read after
+  the answer. After 15 quiet minutes the first one to ask waits for it, 2.5 seconds at most. So a change in Bar Assistant takes
+  about 5 minutes to show, sometimes with one more look, while a bottle that is finished counts at once. When Bar Assistant is down or sends an empty library, the last
+  list is used for up to 7 days. The pages are read without `baGet`'s own copies, so an older page can't end up in a newer list.
+  Reading costs one outside call for every 100 cocktails and every 100 ingredients.
+
+Deploy order: migration 0018, then the Worker, then the site. Going back is the site first, then the Worker; the migration can stay,
+an earlier Worker doesn't look at it. To only stop it, the switch is enough.
+
 ### Drink options
 
 A guest can ask for a menu drink less sweet, stronger or lighter, or with another base spirit (`src/options.ts`, migration 0009).
@@ -192,7 +222,7 @@ treats the tablet as a signed-out visitor. Only its SHA-256 is stored.
 | GET | `/kiosks` | staff | `{ kiosks }`: the ones that are on |
 | DELETE | `/kiosks/:id` | staff | switches one off; works at once |
 | GET | `/kiosk` | kiosk | `{ kiosk, bar }`: what the page polls |
-| POST | `/kiosk/rounds` | kiosk | `{ name, items }` + `Idempotency-Key`; items and refusals as in `POST /rounds`, but no custom drinks |
+| POST | `/kiosk/rounds` | kiosk | `{ name, items }` + `Idempotency-Key`; items and refusals as in `POST /rounds`, but only drinks from tonight's menu and no custom drinks |
 | POST | `/kiosk/leave` | kiosk | `{ password }`: staff or owner, else 403 `bad_password`; switches this kiosk off |
 
 - A kiosk that is off, expired or unknown gets 401 `kiosk_off`. One lasts 18 hours (`KIOSK_TTL_MS`): a party plus the time to set up.
@@ -794,7 +824,7 @@ Read-only unless `--pos` is passed (with `CUSTOMER_PASSWORD` it also tries one w
 `OWNER_PASSWORD` is set.
 
 After a change to ordering, `scripts/live-order.mjs` does more: it opens the bar, orders a menu drink from a phone and one from
-a kiosk, checks both on the queue, cancels them, deletes its tabs and closes the bar. It stops right away when the bar is
+a kiosk, tries an off-menu drink from both, checks the queue, cancels the drinks, deletes its tabs and closes the bar. It stops right away when the bar is
 already open. It takes the passwords from a file, so they don't have to be typed or shown:
 
 ```bash

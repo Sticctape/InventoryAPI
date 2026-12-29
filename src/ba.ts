@@ -37,6 +37,9 @@ async function spare<T>(work: () => Promise<T>): Promise<T | undefined> {
   try { return await work(); } catch (err) { console.error('Copy skipped', err); return undefined; }
 }
 
+/** `copy: false` is for a caller that keeps its own last good answer: an outage is then an error, never an older copy from here. */
+export interface BaRead { snapshot?: boolean; edge?: false; copy?: false; signal?: AbortSignal }
+
 /**
  * GET a Bar Assistant endpoint (path after /api, e.g. `/menu?bar_id=1`) with the read-only token.
  * The bar itself stays private in Bar Assistant; only this Worker decides what the public sees.
@@ -44,7 +47,7 @@ async function spare<T>(work: () => Promise<T>): Promise<T | undefined> {
  * `snapshot` paths are also stored in KV so the site keeps working through outages.
  * Outside calls: up to 5 with `snapshot` (PAGE_CALLS in unlocks.ts), 3 without, 1 with `edge: false`, 1 for an edge copy.
  */
-export async function baGet<T = unknown>(env: Env, path: string, opts: { snapshot?: boolean; edge?: false; signal?: AbortSignal } = {}): Promise<T> {
+export async function baGet<T = unknown>(env: Env, path: string, opts: BaRead = {}): Promise<T> {
   const url = `${env.BA_URL.replace(/\/$/, '')}/api${path}`;
   const cacheKey = new Request(`https://ba-cache.internal${path}`);
   const cache = opts.edge === false ? null : edgeCache();
@@ -80,7 +83,7 @@ export async function baGet<T = unknown>(env: Env, path: string, opts: { snapsho
   // A cocktail in a bar the token's user is not in: BA says 403, the public should just see 404.
   if (resp && resp.status === 403 && path.startsWith('/cocktails/')) throw new BarAssistantError(404, 'Not found');
 
-  const snap = await env.CACHE.get(`ba:${path}`);
+  const snap = opts.copy === false ? null : await spare(() => env.CACHE.get(`ba:${path}`)); // KV refuses a very long path
   if (snap) return JSON.parse(snap) as T;
   throw new BarAssistantError(502, `Bar Assistant unavailable (${resp ? resp.status : 'network'})`);
 }

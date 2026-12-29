@@ -167,6 +167,15 @@ await check('Cocktail photos go through the proxy', async () => {
   expect(bad.status === 404, `unknown image id returned ${bad.status}`);
   return `${c.slug}: thumb + full served, unknown id refused`;
 });
+await check('Off-menu drinks: the switch is on /bar, the library knows what we can make', async () => {
+  const bar = await call('/bar');
+  expect(typeof bar.json?.off_menu === 'boolean', '/bar has no off_menu flag (is the new Worker live?)');
+  const r = await call('/cocktails?in_stock=true');
+  expect(r.status === 200 && r.json.data.every(c => c.in_stock), `the in-stock list returned ${r.status}, or drinks we can't make`);
+  const flip = await call('/bar/off-menu', { method: 'POST', body: { on: true } });
+  expect(flip.status === 401, `the switch returned ${flip.status} without a login`);
+  return `off_menu=${bar.json.off_menu}, ${r.json.meta.total} drinks we can make`;
+});
 await check('Best next bottle: signed-out visitors get nothing', async () => {
   for (const path of ['/unlocks', '/unlocks/bring', '/unlocks/what-if?bottle=gin']) {
     const r = await call(path);

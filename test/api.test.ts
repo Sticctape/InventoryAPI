@@ -122,9 +122,10 @@ describe('Bar Assistant reads', () => {
     const list = await (await call('GET', '/cocktails?q=ward&sort=name&tag=1;drop&evil=1')).json() as any;
     expect(list.data).toHaveLength(1);
     expect(list.data[0].tags).toEqual(['sour', 'herbal']);
-    expect(ba.calls.at(-1)).toContain('filter%5Bname%5D=ward');
-    expect(ba.calls.at(-1)).not.toContain('evil');
-    expect(ba.calls.at(-1)).not.toContain('tag_id');
+    const asked = ba.calls.filter(u => u.includes('filter%5Bname%5D=ward'));
+    expect(asked).toHaveLength(1);
+    expect(asked[0]).not.toContain('evil');
+    expect(asked[0]).not.toContain('tag_id');
   });
 
   it('serves the last good menu when the homelab is down', async () => {

@@ -7,6 +7,7 @@ import { QUEUE_ROLES, b64url, extractToken, roleForPassword, sha256Hex, signToke
 import { BarAssistantError, COCKTAIL_INCLUDES, baGet, patient } from './ba';
 import type { AppEnv, Env, Role } from './env';
 import { defer, ip, limited, requireQueueRole, role } from './http';
+import { canMake } from './can-make';
 import { cocktail, markEightySix, menu } from './menu';
 import { openBar, openBarSession } from './nights';
 import { barState, closeNight, countOpenItemsTonight, touchNight } from './pos';
@@ -23,7 +24,7 @@ import { registerShoppingRoutes } from './shopping';
 import { nowPlaying, registerSpotifyRoutes } from './spotify';
 import { registerUnlockRoutes } from './unlocks';
 import { withSecurityHeaders } from './security';
-import { canSeeSpecs, fromBa, viewFor } from './views';
+import { type Cocktail, canSeeSpecs, fromBa, viewFor } from './views';
 import { broadcast, hubStub, queueEvent, vapidKeys } from './notify';
 import { isAllowedPushEndpoint, validKey } from './webpush';
 
@@ -110,7 +111,7 @@ app.get('/bar', async c => {
     name: b.name ?? null,
     subtitle: b.subtitle ?? null,
     description: b.description ?? null,
-    ...state, // open, opened_at, night_id, paused, pause_message, eighty_six, party
+    ...state, // open, opened_at, night_id, paused, pause_message, eighty_six, party, off_menu
     ...await nowPlaying(c, state.open), // signed-in only
   });
 });
@@ -132,8 +133,10 @@ const LIST_ID_FILTERS: Record<string, string> = {
   method: 'filter[cocktail_method_id]',
   collection: 'filter[collection_id]',
 };
+const withStock = (x: Cocktail, can: Awaited<ReturnType<typeof canMake>>): Cocktail => ({ ...x, in_stock: can ? can.has(x.slug) : x.in_stock });
 const SORTS = new Set(['name', '-name', 'created_at', '-created_at', 'abv', '-abv', 'average_rating', '-average_rating']);
 
+// `in_stock` is what we can make right now, the same answer POST /rounds goes by. Bar Assistant's own if we can't say.
 app.get('/cocktails', async c => {
   const params = new URLSearchParams({ bar_id: c.env.BA_BAR, include: COCKTAIL_INCLUDES, per_page: '24' });
   for (const [ours, theirs] of Object.entries(LIST_FILTERS)) {
@@ -144,18 +147,25 @@ app.get('/cocktails', async c => {
     const v = c.req.query(ours);
     if (v && /^\d{1,9}$/.test(v)) params.set(theirs, v);
   }
-  if (c.req.query('in_stock') === 'true') params.set('filter[bar_shelf]', 'true');
+  const making = canMake(c);
+  if (c.req.query('in_stock') === 'true') {
+    const can = await making;
+    if (can) params.set('filter[id]', [...can.values()].map(d => d.id).join('|') || '0');
+    else params.set('filter[bar_shelf]', 'true');
+  }
   const sort = c.req.query('sort');
   if (sort && SORTS.has(sort)) params.set('sort', sort);
   const page = Number.parseInt(c.req.query('page') ?? '1', 10);
   params.set('page', String(Number.isFinite(page) && page > 0 ? Math.min(page, 500) : 1));
 
   const isDefault = [...params.keys()].length === 4 && params.get('page') === '1';
-  const raw = await baGet<any>(c.env, `/cocktails?${params}`, isDefault ? { snapshot: true } : { signal: patient() });
+  const [raw, can] = await Promise.all([
+    baGet<any>(c.env, `/cocktails?${params}`, isDefault ? { snapshot: true } : { signal: patient() }), making,
+  ]);
   const who = role(c);
   cacheFor(c, 300);
   return c.json({
-    data: (raw.data ?? []).map((x: any) => viewFor(fromBa(x), who)),
+    data: (raw.data ?? []).map((x: any) => viewFor(withStock(fromBa(x), can), who)),
     meta: {
       page: raw.meta?.current_page ?? 1,
       last_page: raw.meta?.last_page ?? 1,
@@ -167,7 +177,8 @@ app.get('/cocktails', async c => {
 app.get('/cocktails/:slug', async c => {
   const slug = c.req.param('slug');
   if (!/^[a-z0-9-]{1,120}$/i.test(slug)) return c.json({ error: 'Not found' }, 404);
-  const data = viewFor(await cocktail(c.env, slug, patient()), role(c));
+  const [full, can] = await Promise.all([cocktail(c.env, slug, patient()), canMake(c)]);
+  const data = viewFor(withStock(full, can), role(c));
   cacheFor(c, 300);
   return c.json(data);
 });
