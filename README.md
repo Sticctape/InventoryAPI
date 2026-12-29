@@ -41,7 +41,7 @@ Bump `<ROLE>_TOKEN_VERSION` to sign out everyone with that role.
 | POST | `/login` | anyone | `{ password }` → `{ role, token }`; 60/min/IP |
 | GET | `/me` | anyone | current role |
 | GET | `/bar` | public | `name`, `subtitle`, `description`, `open` |
-| GET | `/menu` | public | tonight's menu: the live party's (see "Party menus"), else BA's; each cocktail filtered by role |
+| GET | `/menu` | public | tonight's menu: the party or season that is on (see "Seasonal and party menus"), else BA's; each cocktail filtered by role |
 | GET | `/cocktails` | public | `q`, `ingredient`, `tag`/`glass`/`method`/`collection` (numeric ids), `in_stock`, `sort`, `page`; 24 per page |
 | GET | `/cocktails/:slug` | public | filtered by role; spec roles also get `dilution_percentage` from the BA method (batch calculator), as on every route that returns cocktails |
 | GET | `/featured` | public | the drink of the week, or null; see "Drink of the week" |
