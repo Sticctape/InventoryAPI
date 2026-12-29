@@ -1,6 +1,8 @@
-// Party menus: themed menus built ahead of time. The live one replaces Bar Assistant's menu in menu()
-// (src/menu.ts), so ordering, the 86 list and receipts follow it. Routes are in src/party-routes.ts.
+// Menus the owner builds ahead of time: seasonal ones, and ones for a party. One of each can be switched on. The party
+// is tonight's menu, else the season, else Bar Assistant's own menu: menu() in src/menu.ts, so ordering, the 86 list
+// and receipts follow it. Both kinds live in the `parties` table. Routes are in src/party-routes.ts.
 import { COCKTAIL_INCLUDES, baGet, barCocktailsByIds } from './ba';
+import { barNight } from './dates';
 import type { Env, Role } from './env';
 import type { Menu } from './menu';
 import { newId } from './nights';
@@ -9,7 +11,8 @@ import { type Cocktail, fromBa, viewFor } from './views';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
-export const THEMES = ['house', 'nye', 'tiki', 'spooky', 'winter'] as const;
+export const KINDS = ['party', 'season'] as const;
+export const THEMES = ['house', 'spring', 'summer', 'fall', 'winter', 'nye', 'tiki', 'spooky'] as const;
 export const PARTY_NAME_MAX = 60;
 export const TAGLINE_MAX = 140;
 export const SECTION_NAME_MAX = 40;
@@ -22,19 +25,22 @@ const COCKTAIL_SLUG = /^[a-z0-9-]{1,120}$/;
 const LIST_PAGE_SIZE = 100;
 const LIST_MAX_PAGES = 10;
 
+export type Kind = (typeof KINDS)[number];
 export interface PartyItem { id: string; slug: string; name: string; blurb: string | null; cocktail: Cocktail }
 export interface PartySection { name: string; items: PartyItem[] }
 
 export interface PartyRow {
   id: string;
   slug: string;
+  kind: Kind;
   name: string;
   tagline: string | null;
   theme: string;
   starts_on: string | null;
   ends_on: string | null;
   listed: number;
-  live: number;
+  live: number;              // switched on. A season that is on still waits while a party is on: see isTonight
+  live_since: string | null;
   menu: string;
   drinks: number;
   version: number;
@@ -42,29 +48,42 @@ export interface PartyRow {
   updated_at: string;
 }
 
-// What guests may know about a party.
+type PartyHead = Omit<PartyRow, 'menu'>;
+
+// What guests may know about a menu.
 export interface PartyInfo {
   slug: string;
+  kind: Kind;
   name: string;
   tagline: string | null;
   theme: string;
   starts_on: string | null;
   ends_on: string | null;
-  live: boolean;
+  live: boolean;   // it is tonight's menu
   version: number; // changes when the menu is edited, so open pages know to reload it
 }
 
-const SUMMARY = 'id, slug, name, tagline, theme, starts_on, ends_on, listed, live, drinks, version, created_at, updated_at';
+const SUMMARY = 'id, slug, kind, name, tagline, theme, starts_on, ends_on, listed, live, live_since, drinks, version, created_at, updated_at';
 
-export const partyInfo = (p: Omit<PartyRow, 'menu'>): PartyInfo => ({
-  slug: p.slug, name: p.name, tagline: p.tagline, theme: p.theme,
-  starts_on: p.starts_on, ends_on: p.ends_on, live: !!p.live, version: p.version,
+export const partyInfo = (p: PartyHead, tonight: boolean): PartyInfo => ({
+  slug: p.slug, kind: p.kind, name: p.name, tagline: p.tagline, theme: p.theme,
+  starts_on: p.starts_on, ends_on: p.ends_on, live: tonight, version: p.version,
 });
 
 // Owner list entry.
-export const partySummary = (p: Omit<PartyRow, 'menu'>) => ({
-  id: p.id, ...partyInfo(p), listed: !!p.listed, drinks: p.drinks, updated_at: p.updated_at,
+export const partySummary = (p: PartyHead, tonight: boolean) => ({
+  id: p.id, ...partyInfo(p, tonight), on: !!p.live, ends_itself: endsItself(p), listed: !!p.listed, drinks: p.drinks, updated_at: p.updated_at,
 });
+
+/** True once the last night of a party is over: 6 am the morning after. Never without a date. */
+function isOver(p: PartyHead, at: Date): boolean {
+  const last = p.ends_on ?? p.starts_on;
+  return !!last && barNight(at) > last;
+}
+
+/** Whether a party that is on goes off by itself. One that was switched on after its date stays until it is switched off. */
+const endsItself = (p: PartyHead) =>
+  p.kind === 'party' && !!p.live && !!p.live_since && !!(p.ends_on ?? p.starts_on) && !isOver(p, new Date(p.live_since));
 
 function sectionsOf(p: PartyRow): PartySection[] {
   try { return JSON.parse(p.menu) as PartySection[]; } catch { return []; }
@@ -80,18 +99,26 @@ export const getParty = (env: Env, id: string) =>
 export const partyBySlug = (env: Env, slug: string) =>
   env.DB.prepare('SELECT * FROM parties WHERE slug = ?').bind(slug).first<PartyRow>();
 
-export const liveParty = (env: Env) =>
-  env.DB.prepare('SELECT * FROM parties WHERE live = 1').first<PartyRow>();
+// 'party' sorts before 'season', so the party that is on comes first.
+const TONIGHT = 'FROM parties WHERE live = 1 ORDER BY kind LIMIT 1';
 
-export async function livePartyInfo(env: Env): Promise<PartyInfo | null> {
-  const p = await env.DB.prepare(`SELECT ${SUMMARY} FROM parties WHERE live = 1`).first<Omit<PartyRow, 'menu'>>();
-  return p ? partyInfo(p) : null;
+/** The menu that is on tonight, or null for Bar Assistant's own. */
+export const tonightsParty = (env: Env) => env.DB.prepare(`SELECT * ${TONIGHT}`).first<PartyRow>();
+
+export async function tonightsPartyInfo(env: Env): Promise<PartyInfo | null> {
+  const p = await env.DB.prepare(`SELECT ${SUMMARY} ${TONIGHT}`).first<PartyHead>();
+  return p ? partyInfo(p, true) : null;
+}
+
+export async function isTonight(env: Env, p: PartyHead): Promise<boolean> {
+  return !!p.live && (await env.DB.prepare(`SELECT id ${TONIGHT}`).first<{ id: string }>())?.id === p.id;
 }
 
 export async function listParties(env: Env) {
-  const r = await env.DB.prepare(`SELECT ${SUMMARY} FROM parties ORDER BY live DESC, COALESCE(starts_on, created_at) DESC, name`)
-    .all<Omit<PartyRow, 'menu'>>();
-  return r.results.map(partySummary);
+  const { results } = await env.DB.prepare(`SELECT ${SUMMARY} FROM parties ORDER BY live DESC, kind, COALESCE(starts_on, created_at) DESC, name`)
+    .all<PartyHead>();
+  const tonight = results.find(p => p.live); // the party before the season, like TONIGHT
+  return results.map(p => partySummary(p, p === tonight));
 }
 
 // Current recipes for a party's drinks (live Bar Assistant, or its last good copy), or null when neither
@@ -109,7 +136,7 @@ async function currentRecipes(env: Env, sections: PartySection[]): Promise<Map<s
 
 // The party as a menu, filtered by role. Drinks that left the bar are dropped; if Bar Assistant can't be
 // reached at all, the recipes saved with the party are used, so it stays readable and orderable.
-export async function partyMenu(env: Env, p: PartyRow, who: Role | null): Promise<Menu> {
+export async function partyMenu(env: Env, p: PartyRow, who: Role | null, tonight: boolean): Promise<Menu> {
   const sections = sectionsOf(p);
   const recipes = await currentRecipes(env, sections);
   const categories = sections.map(s => ({
@@ -119,16 +146,16 @@ export async function partyMenu(env: Env, p: PartyRow, who: Role | null): Promis
       return c ? [{ type: 'cocktail', id: i.id, slug: c.slug, name: c.name, description: i.blurb, price: null, cocktail: viewFor(c, who) }] : [];
     }),
   })).filter(s => s.items.length);
-  return { updated_at: p.updated_at, party: partyInfo(p), categories };
+  return { updated_at: p.updated_at, party: partyInfo(p, tonight), categories };
 }
 
 // The owner's editor: every drink, including ones that left the bar, with stock warnings.
 // in_stock is null when Bar Assistant could not be asked.
 export async function partyEditor(env: Env, p: PartyRow) {
   const sections = sectionsOf(p);
-  const recipes = await currentRecipes(env, sections);
+  const [recipes, tonight] = await Promise.all([currentRecipes(env, sections), isTonight(env, p)]);
   return {
-    ...partySummary(p),
+    ...partySummary(p, tonight),
     stock_checked: recipes !== null,
     sections: sections.map(s => ({
       name: s.name,
@@ -150,6 +177,7 @@ export async function partyEditor(env: Env, p: PartyRow) {
 // ---------------------------------------------------------------------------
 
 export interface PartyInput {
+  kind?: Kind;
   name?: string;
   slug?: string;
   tagline?: string | null;
@@ -198,9 +226,13 @@ function parseSections(raw: unknown): NonNullable<PartyInput['sections']> | stri
 export function parsePartyInput(body: any): PartyInput | string {
   if (!body) return 'Invalid JSON';
   const out: PartyInput = {};
+  if (body.kind !== undefined) {
+    if (!KINDS.includes(body.kind)) return 'kind must be party or season';
+    out.kind = body.kind;
+  }
   if (body.name !== undefined) {
     out.name = cleanText(body.name, PARTY_NAME_MAX);
-    if (!out.name) return 'Give the party a name';
+    if (!out.name) return 'Give the menu a name';
   }
   if (body.slug !== undefined) {
     if (typeof body.slug !== 'string' || body.slug.length > PARTY_SLUG_MAX || !PARTY_SLUG.test(body.slug)) {
@@ -282,7 +314,7 @@ async function resolveSections(env: Env, input: NonNullable<PartyInput['sections
 const countDrinks = (sections: PartySection[]) => sections.reduce((n, s) => n + s.items.length, 0);
 
 async function freeSlug(env: Env, base: string): Promise<string> {
-  const stem = base || 'party';
+  const stem = base || 'menu';
   for (let n = 1; ; n++) {
     const suffix = n === 1 ? '' : `-${n}`;
     const slug = stem.slice(0, PARTY_SLUG_MAX - suffix.length).replace(/-+$/, '') + suffix;
@@ -290,7 +322,7 @@ async function freeSlug(env: Env, base: string): Promise<string> {
   }
 }
 
-export type SaveError = 'slug_taken' | 'stale' | 'bad_dates' | 'empty';
+export type SaveError = 'slug_taken' | 'stale' | 'bad_dates' | 'empty' | 'kind_live';
 type Saved = { ok: true; party: PartyRow } | { ok: false; code: SaveError };
 
 const badDates = (from: string | null, to: string | null) => !!to && (!from || to < from);
@@ -305,9 +337,9 @@ export async function createParty(env: Env, input: PartyInput & { name: string }
   const at = new Date().toISOString();
   try {
     await env.DB.prepare(
-      `INSERT INTO parties (id, slug, name, tagline, theme, starts_on, ends_on, listed, menu, drinks, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).bind(id, slug, input.name, input.tagline ?? null, input.theme ?? 'house', from, to, input.listed ? 1 : 0,
+      `INSERT INTO parties (id, slug, kind, name, tagline, theme, starts_on, ends_on, listed, menu, drinks, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).bind(id, slug, input.kind ?? 'party', input.name, input.tagline ?? null, input.theme ?? 'house', from, to, input.listed ? 1 : 0,
       JSON.stringify(sections), countDrinks(sections), at, at).run();
   } catch (err) {
     if (/UNIQUE/i.test(String(err))) return { ok: false, code: 'slug_taken' };
@@ -319,7 +351,9 @@ export async function createParty(env: Env, input: PartyInput & { name: string }
 // `version` is the one the editor loaded: a save on top of someone else's edit is refused (stale).
 export async function updateParty(env: Env, p: PartyRow, version: number, input: PartyInput): Promise<Saved> {
   if (p.version !== version) return { ok: false, code: 'stale' };
+  if (p.live && input.kind && input.kind !== p.kind) return { ok: false, code: 'kind_live' };
   const next = {
+    kind: input.kind ?? p.kind,
     name: input.name ?? p.name,
     slug: input.slug ?? p.slug,
     tagline: input.tagline === undefined ? p.tagline : input.tagline,
@@ -333,10 +367,10 @@ export async function updateParty(env: Env, p: PartyRow, version: number, input:
   const sections = input.sections ? await resolveSections(env, input.sections, current) : current;
   try {
     const r = await env.DB.prepare(
-      `UPDATE parties SET name = ?, slug = ?, tagline = ?, theme = ?, starts_on = ?, ends_on = ?, listed = ?,
-         menu = ?, drinks = ?, version = version + 1, updated_at = ? WHERE id = ? AND version = ?`,
-    ).bind(next.name, next.slug, next.tagline, next.theme, next.starts_on, next.ends_on, next.listed,
-      JSON.stringify(sections), countDrinks(sections), new Date().toISOString(), p.id, version).run();
+      `UPDATE parties SET kind = ?, name = ?, slug = ?, tagline = ?, theme = ?, starts_on = ?, ends_on = ?, listed = ?,
+         menu = ?, drinks = ?, version = version + 1, updated_at = ? WHERE id = ? AND version = ? AND (live = 0 OR kind = ?)`,
+    ).bind(next.kind, next.name, next.slug, next.tagline, next.theme, next.starts_on, next.ends_on, next.listed,
+      JSON.stringify(sections), countDrinks(sections), new Date().toISOString(), p.id, version, next.kind).run();
     if ((r.meta?.changes ?? 0) !== 1) return { ok: false, code: 'stale' };
   } catch (err) {
     if (/UNIQUE/i.test(String(err))) return { ok: false, code: 'slug_taken' };
@@ -346,16 +380,17 @@ export async function updateParty(env: Env, p: PartyRow, version: number, input:
   return { ok: true, party: (await getParty(env, p.id))! };
 }
 
-// Switching one on switches any other off in the same transaction. False when the party has no drinks.
+// Switching one on switches the other of its kind off in the same transaction. False when the menu has no drinks.
 export async function setLive(env: Env, id: string, live: boolean): Promise<boolean> {
   if (!live) {
-    await env.DB.prepare('UPDATE parties SET live = 0 WHERE id = ?').bind(id).run();
+    await env.DB.prepare('UPDATE parties SET live = 0, live_since = NULL WHERE id = ?').bind(id).run();
     return true;
   }
   try {
     await env.DB.batch([
-      env.DB.prepare('UPDATE parties SET live = 0 WHERE live = 1 AND id != ?').bind(id),
-      env.DB.prepare('UPDATE parties SET live = 1 WHERE id = ?').bind(id),
+      env.DB.prepare(`UPDATE parties SET live = 0, live_since = NULL
+        WHERE live = 1 AND id != ?1 AND kind = (SELECT kind FROM parties WHERE id = ?1)`).bind(id),
+      env.DB.prepare('UPDATE parties SET live = 1, live_since = ? WHERE id = ?').bind(new Date().toISOString(), id),
     ]);
     return true;
   } catch (err) {
@@ -364,7 +399,17 @@ export async function setLive(env: Env, id: string, live: boolean): Promise<bool
   }
 }
 
-// A live party has to be switched off first.
+/** Switches off a party whose last night is over, so the seasonal or regular menu is back. For the cron, while the bar is closed. */
+export async function endPastParty(env: Env, now = new Date()): Promise<boolean> {
+  const p = await env.DB.prepare(`SELECT ${SUMMARY} FROM parties WHERE live = 1 AND kind = 'party'`).first<PartyHead>();
+  if (!p || !endsItself(p) || !isOver(p, now)) return false;
+  // Not if the owner edited it or switched it on again in the meantime.
+  const r = await env.DB.prepare('UPDATE parties SET live = 0, live_since = NULL WHERE id = ? AND version = ? AND live_since = ?')
+    .bind(p.id, p.version, p.live_since).run();
+  return (r.meta?.changes ?? 0) === 1;
+}
+
+// A menu that is on has to be switched off first.
 export async function deleteParty(env: Env, id: string): Promise<boolean> {
   const r = await env.DB.prepare('DELETE FROM parties WHERE id = ? AND live = 0').bind(id).run();
   return (r.meta?.changes ?? 0) === 1;

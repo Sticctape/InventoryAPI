@@ -7,3 +7,8 @@ export function barToday(now = new Date()): string {
   const get = (type: string) => parts.find(p => p.type === type)!.value;
   return `${get('year')}-${get('month')}-${get('day')}`;
 }
+
+const NIGHT_ENDS_MS = 6 * 3600_000;
+
+/** The date of the evening a moment belongs to: the hours up to 6 am still count as the night before. */
+export const barNight = (at = new Date()) => barToday(new Date(at.getTime() - NIGHT_ENDS_MS));

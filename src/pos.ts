@@ -6,7 +6,7 @@
 import type { Env, Role } from './env';
 import { type DrinkOptions, type OptionsView, optionsView, parseStored } from './item-options';
 import { newId } from './nights';
-import { type PartyInfo, livePartyInfo } from './parties';
+import { type PartyInfo, tonightsPartyInfo } from './parties';
 import { PIN_IP_WINDOW_MS, PIN_LOCK_WINDOW_MS, type TabRow, drinksTonight, getTab } from './tabs';
 
 export type ItemStatus = 'received' | 'making' | 'needs_reply' | 'ready' | 'completed' | 'declined' | 'cancelled';
@@ -150,7 +150,7 @@ export interface BarState {
   paused: boolean;
   pause_message: string | null;
   eighty_six: string[];
-  party: PartyInfo | null; // the party whose menu is tonight's menu
+  party: PartyInfo | null; // the seasonal or party menu that is on tonight; null for Bar Assistant's own
 }
 
 // ---------------------------------------------------------------------------
@@ -168,7 +168,7 @@ export async function eightySix(env: Env, nightId: string): Promise<string[]> {
 
 export async function barState(env: Env, night?: NightRow | null): Promise<BarState> {
   const n = night === undefined ? await currentNight(env) : night;
-  const party = await livePartyInfo(env);
+  const party = await tonightsPartyInfo(env);
   if (!n) return { open: false, night_id: null, opened_at: null, paused: false, pause_message: null, eighty_six: [], party };
   return {
     open: true,

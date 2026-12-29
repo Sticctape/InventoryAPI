@@ -460,32 +460,39 @@ dashboard (Workers & Pages, `streeter-api`, Settings, Variables and Secrets), bu
   `ALERT_LIMITS = "off"` rings for every round again, but ntfy.sh stops at 250 a day and drops the rest.
 - The friend password is trusted: friends are not pooled.
 
-## Party menus
+## Seasonal and party menus
 
-Themed menus built ahead of time on the site's `/parties/` page and stored in D1 (`parties`, migration 0005). Switching
-one on makes it tonight's menu everywhere: `menu()` in `src/menu.ts` returns it instead of Bar Assistant's menu, so
-ordering, the 86 list and receipts follow. Switching it off brings the regular menu back. Nothing switches by date.
+Themed menus built ahead of time on the site's Menus page (`/parties/`) and stored in D1 (`parties`, migrations 0005 and
+0017). Each is for a season or for a party (`kind`), and one of each can be on. Tonight's menu is the party that is on,
+else the season that is on, else Bar Assistant's own: `menu()` in `src/menu.ts` picks it, so ordering, the 86 list and
+receipts follow.
+
+- **A season** stays on until another one is switched on. While a party is on it waits, and it is back when the party ends.
+- **A party** ends when it is switched off. With a date it also ends by itself: the 5-minute cron switches it off from 6 am
+  (Detroit) the morning after its last day, as soon as the bar is closed. One that was switched on after its date had
+  passed stays on until someone switches it off.
 
 | Method | Path | Who | Notes |
 | --- | --- | --- | --- |
-| GET | `/parties/:slug/menu` | public | same shape as `/menu`, `party` always set. 404 unless the party is live or listed (staff and owner always see it) |
-| GET | `/parties` | owner | `{ parties }`, live first |
-| POST | `/parties` | owner | `{ name, slug?, tagline?, theme?, starts_on?, ends_on?, listed?, sections? }` -> 201 `{ party }`. `sections` is `[{ name, items: [{ slug, blurb? }] }]` |
+| GET | `/parties/:slug/menu` | public | same shape as `/menu`, `party` always set. 404 unless the menu is on or listed (staff and owner always see it) |
+| GET | `/parties` | owner | `{ parties }`, both kinds, the ones that are on first. `on`: it is switched on. `live`: it is tonight's menu, so false for a season under a party. `ends_itself`: it is on and goes off by itself after its last day |
+| POST | `/parties` | owner | `{ name, kind?, slug?, tagline?, theme?, starts_on?, ends_on?, listed?, sections? }` -> 201 `{ party }`. `kind` is `party` (default) or `season`. `sections` is `[{ name, items: [{ slug, blurb? }] }]` |
 | GET | `/parties/:id` | owner | `{ party }` with every drink's `in_stock` (null = could not check) and `missing` (left the bar) |
-| PATCH | `/parties/:id` | owner | `{ version, ...fields }`; 409 `stale` when `version` is not the current one |
-| POST | `/parties/:id/live` | owner | `{ live }`; switching one on switches the other off. 409 `empty` without drinks |
+| PATCH | `/parties/:id` | owner | `{ version, ...fields }`; 409 `stale` when `version` is not the current one, 409 `kind_live` for another `kind` while it is on |
+| POST | `/parties/:id/live` | owner | `{ live }`; switching one on switches the other of its kind off. 409 `empty` without drinks |
 | DELETE | `/parties/:id` | owner | 409 `live` while it is on |
 
 Other errors: 409 `slug_taken`, 400 `bad_dates`, 400 `unknown_drinks` with `slugs`, 503 `library_unavailable` (Bar
 Assistant is down and the save adds a new drink; edits to existing drinks still work).
 
-- **One live party** and **no empty live party** are database constraints, not just checks in the code.
-- **Homelab down:** recipes come from Bar Assistant, then the KV copy, then the copy saved with the party.
-- **Out of stock** drinks stay on a party menu (the owner sees a warning); use the 86 list to take one off for the night.
+- **One of each kind on** and **no empty menu on** are database constraints, not just checks in the code.
+- **Homelab down:** recipes come from Bar Assistant, then the KV copy, then the copy saved with the menu.
+- **Out of stock** drinks stay on the menu (the owner sees a warning); use the 86 list to take one off for the night.
 - Limits: 10 sections, 40 drinks. Themes are `THEMES` in `src/parties.ts`; the looks are CSS classes on the site.
 
-Deploy: `npx wrangler d1 migrations apply streeter-api --remote` (0005 only adds a table) **before** `npm run deploy`,
-because `/bar` and `/menu` read the new table. Then deploy the site.
+Deploy: `npx wrangler d1 migrations apply streeter-api --remote` **before** `npm run deploy`, because `/bar` and `/menu`
+read the table and its columns. Then deploy the site. An older Worker runs fine on the newer table: it treats every menu
+as a party, shows the party when one of each is on, and does not end parties by itself.
 
 ## Drink of the week
 

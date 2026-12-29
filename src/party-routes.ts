@@ -1,4 +1,4 @@
-// Party menu routes. Guests read one party's menu; everything else is owner only.
+// Routes for seasonal and party menus. Guests read one menu; everything else is owner only.
 import type { Context, Hono } from 'hono';
 import { BarAssistantError } from './ba';
 import type { AppEnv } from './env';
@@ -6,7 +6,7 @@ import { defer, jsonBody, requireQueueRole, role } from './http';
 import { markEightySix } from './menu';
 import { withOptions } from './options';
 import {
-  PARTY_SLUG, type PartyRow, type SaveError, UnknownDrinks, createParty, deleteParty, getParty, listParties, parsePartyInput,
+  PARTY_SLUG, type PartyRow, type SaveError, UnknownDrinks, createParty, deleteParty, getParty, isTonight, listParties, parsePartyInput,
   partyBySlug, partyEditor, partyMenu, setLive, updateParty,
 } from './parties';
 import { barState } from './pos';
@@ -17,20 +17,22 @@ import { fail, needOwner, ok } from './pos-routes';
 type C = Context<AppEnv>;
 
 const SAVE_ERRORS: Record<SaveError, [number, string]> = {
-  slug_taken: [409, 'Another party already uses that link'],
-  stale: [409, 'This party was changed somewhere else. Reload it and try again.'],
+  slug_taken: [409, 'Another menu already uses that link'],
+  stale: [409, 'This menu was changed somewhere else. Reload it and try again.'],
   bad_dates: [400, 'The last day must be on or after the first day'],
-  empty: [409, 'The live menu needs at least one drink. Switch the party off first.'],
+  empty: [409, 'A menu that is on needs at least one drink. Switch it off first.'],
+  kind_live: [409, 'Switch this menu off before you change what it is for.'],
 };
 
 export function registerPartyRoutes(app: Hono<AppEnv>) {
-  // The page behind a party's QR code. Unlisted parties look like they don't exist, except to bar staff.
+  // The page behind a menu's QR code. Unlisted menus look like they don't exist, except to bar staff.
   app.get('/parties/:slug/menu', async c => {
     const slug = c.req.param('slug');
     const p = PARTY_SLUG.test(slug) ? await partyBySlug(c.env, slug) : null;
-    if (!p || !(p.live || p.listed || requireQueueRole(c))) return fail(c, 404, 'not_found', 'Party not found');
-    const data = await withOptions(c.env, await partyMenu(c.env, p, 'owner'), role(c));
-    return ok(c, markEightySix(data, p.live ? (await barState(c.env)).eighty_six : []));
+    if (!p || !(p.live || p.listed || requireQueueRole(c))) return fail(c, 404, 'not_found', 'Menu not found');
+    const tonight = await isTonight(c.env, p);
+    const data = await withOptions(c.env, await partyMenu(c.env, p, 'owner', tonight), role(c));
+    return ok(c, markEightySix(data, tonight ? (await barState(c.env)).eighty_six : []));
   });
 
   app.get('/parties', async c => {
@@ -44,7 +46,7 @@ export function registerPartyRoutes(app: Hono<AppEnv>) {
     if (r instanceof Response) return r;
     const input = parsePartyInput(await jsonBody<any>(c));
     if (typeof input === 'string') return fail(c, 400, 'bad_request', input);
-    if (!input.name) return fail(c, 400, 'bad_request', 'Give the party a name');
+    if (!input.name) return fail(c, 400, 'bad_request', 'Give the menu a name');
     return saved(c, () => createParty(c.env, { ...input, name: input.name! }), 201);
   });
 
@@ -76,7 +78,7 @@ export function registerPartyRoutes(app: Hono<AppEnv>) {
   app.delete('/parties/:id', async c => {
     const p = await ownParty(c);
     if (p instanceof Response) return p;
-    if (!await deleteParty(c.env, p.id)) return fail(c, 409, 'live', 'Switch the party off before deleting it');
+    if (!await deleteParty(c.env, p.id)) return fail(c, 409, 'live', 'Switch the menu off before deleting it');
     return ok(c, { ok: true });
   });
 }
@@ -84,7 +86,7 @@ export function registerPartyRoutes(app: Hono<AppEnv>) {
 async function ownParty(c: C): Promise<PartyRow | Response> {
   const r = needOwner(c);
   if (r instanceof Response) return r;
-  return await getParty(c.env, c.req.param('id') ?? '') ?? fail(c, 404, 'not_found', 'Party not found');
+  return await getParty(c.env, c.req.param('id') ?? '') ?? fail(c, 404, 'not_found', 'Menu not found');
 }
 
 async function saved(c: C, write: () => ReturnType<typeof createParty>, status: 200 | 201) {
