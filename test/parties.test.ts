@@ -1,7 +1,10 @@
-import type { DatabaseSync } from 'node:sqlite';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { readFileSync, readdirSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { app } from '../src/app';
-import { MAX_DRINKS, parsePartyInput, slugify } from '../src/parties';
+import { runPosCron } from '../src/cron';
+import { barNight } from '../src/dates';
+import { MAX_DRINKS, endPastParty, parsePartyInput, slugify } from '../src/parties';
 import type { Env } from '../src/env';
 import { MENU, OTHER_BAR_COCKTAIL, SPEC_COCKTAIL, makeEnv } from './helpers';
 
@@ -184,6 +187,236 @@ describe('a live party is tonight\'s menu', () => {
   });
 });
 
+describe('a seasonal menu', () => {
+  const WINTER = { name: 'Winter', slug: 'winter', kind: 'season', theme: 'winter', tagline: 'Warm and slow', starts_on: null, sections: [{ name: 'By the fire', items: [{ slug: 'corpse-reviver' }] }] };
+  const FALL = { ...WINTER, name: 'Fall', slug: 'fall', theme: 'fall', sections: [{ name: 'Orchard', items: [{ slug: 'gimlet' }] }] };
+  const list = async () => (await api('GET', '/parties', undefined, { token: owner })).body.parties.map((p: any) => [p.slug, p.on, p.live]);
+  const tonight = async () => (await api('GET', '/menu')).body.party?.slug ?? null;
+
+  it('stays on under a party, and is back the moment the party goes off', async () => {
+    const winter = await makeParty(WINTER);
+    expect(winter).toMatchObject({ kind: 'season', on: false, live: false, starts_on: null });
+    const nye = await makeParty();
+    expect(nye.kind).toBe('party');
+
+    const switched = await setLive(winter.id, true);
+    expect(switched.body.parties[0]).toMatchObject({ slug: 'winter', kind: 'season', on: true, live: true, ends_itself: false });
+    expect((await api('GET', '/menu')).body.party).toMatchObject({ slug: 'winter', kind: 'season', live: true });
+
+    await setLive(nye.id, true);
+    expect(await list()).toEqual([['nye-2026', true, true], ['winter', true, false]]);
+    expect((await api('GET', '/bar')).body.party).toMatchObject({ slug: 'nye-2026', kind: 'party' });
+    expect(names((await api('GET', '/menu')).body)).toEqual(['Gimlet', 'Corpse Reviver']);
+
+    await setLive(nye.id, false);
+    expect((await api('GET', '/bar')).body.party).toMatchObject({ slug: 'winter', live: true });
+    expect(names((await api('GET', '/menu')).body)).toEqual(['Corpse Reviver']);
+
+    await setLive(winter.id, false);
+    expect(await tonight()).toBeNull();
+    expect(names((await api('GET', '/menu')).body)).toEqual(['Final Ward']);
+  });
+
+  it('takes over from another season, and leaves the party that is on alone', async () => {
+    const [winter, fall, nye] = [await makeParty(WINTER), await makeParty(FALL), await makeParty()];
+    await setLive(fall.id, true);
+    await setLive(winter.id, true);
+    expect(await list()).toEqual([['winter', true, true], ['nye-2026', false, false], ['fall', false, false]]);
+
+    await setLive(nye.id, true);
+    await setLive(fall.id, true); // changed during the party
+    expect(await tonight()).toBe('nye-2026');
+    await setLive(nye.id, false);
+    expect(await tonight()).toBe('fall');
+  });
+
+  it('can be read but not ordered from while a party is on', async () => {
+    const [winter, nye] = [await makeParty(WINTER), await makeParty({ sections: [{ name: 'All night', items: [{ slug: 'gimlet' }] }] })];
+    await setLive(winter.id, true);
+    await api('POST', '/bar/open', undefined, { token: owner });
+    await api('POST', '/menu/86', { slug: 'corpse-reviver', out: true }, { token: owner });
+    const read = async () => (await api('GET', '/parties/winter/menu')).body;
+    expect(await read()).toMatchObject({ party: { live: true }, categories: [{ items: [{ eighty_six: true }] }] });
+
+    await setLive(nye.id, true);
+    expect(await read()).toMatchObject({ party: { live: false }, categories: [{ items: [{ eighty_six: false }] }] });
+    expect((await api('GET', `/parties/${winter.id}`, undefined, { token: owner })).body.party).toMatchObject({ on: true, live: false });
+    await api('POST', '/menu/86', { slug: 'corpse-reviver', out: false }, { token: owner });
+    const order = await guestTab();
+    expect((await order('corpse-reviver')).body.code).toBe('unavailable');
+    await setLive(nye.id, false);
+    expect((await order('corpse-reviver')).status).toBe(201);
+  });
+
+  it('can be made out of a party and the other way round, but not while it is on', async () => {
+    const p = await makeParty(WINTER);
+    const patch = (version: number, kind: string) => api('PATCH', `/parties/${p.id}`, { version, kind }, { token: owner });
+    expect((await patch(1, 'party')).body.party.kind).toBe('party');
+    await setLive(p.id, true);
+    const refused = await patch(2, 'season');
+    expect([refused.status, refused.body.code]).toEqual([409, 'kind_live']);
+    expect((await patch(2, 'party')).body.party).toMatchObject({ kind: 'party', on: true, version: 3 }); // the form always sends it
+    await setLive(p.id, false);
+    expect((await patch(3, 'season')).body.party.kind).toBe('season');
+  });
+
+  it('is off before it can be deleted, also while it waits for a party to end', async () => {
+    const [winter, nye] = [await makeParty(WINTER), await makeParty()];
+    await setLive(winter.id, true);
+    await setLive(nye.id, true);
+    expect((await api('DELETE', `/parties/${winter.id}`, undefined, { token: owner })).body.code).toBe('live');
+  });
+
+  it('a Worker from before this still finds the party, not the season', async () => {
+    await setLive((await makeParty(WINTER)).id, true);
+    await setLive((await makeParty()).id, true);
+    // The two reads it makes, how it switches one on, and how it stores a new menu.
+    expect(raw().prepare('SELECT * FROM parties WHERE live = 1').get()).toMatchObject({ slug: 'nye-2026' });
+    expect(raw().prepare('SELECT id, slug FROM parties WHERE live = 1').get()).toMatchObject({ slug: 'nye-2026' });
+    raw().prepare("INSERT INTO parties (id, slug, name, created_at, updated_at) VALUES ('1', 'old', 'Old', '', '')").run();
+    expect(raw().prepare("SELECT kind FROM parties WHERE id = '1'").get()).toEqual({ kind: 'party' });
+  });
+
+  it('comes second whatever the order in the table and the plan SQLite picks', async () => {
+    await setLive((await makeParty(WINTER)).id, true);
+    await setLive((await makeParty()).id, true);
+    raw().exec('ANALYZE'); // now it reads the small table from the top, where Winter is first
+    expect(raw().prepare('SELECT slug FROM parties WHERE live = 1').get()).toEqual({ slug: 'winter' });
+    expect(await tonight()).toBe('nye-2026');
+    expect((await api('GET', '/bar')).body.party.slug).toBe('nye-2026');
+    expect(await list()).toEqual([['nye-2026', true, true], ['winter', true, false]]);
+  });
+});
+
+describe('a party ends by itself', () => {
+  beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); });
+  afterEach(() => { vi.useRealTimers(); });
+  const now = async (iso: string) => { vi.setSystemTime(new Date(iso)); owner = await login('own'); };
+  const onNow = async () => (await api('GET', '/bar')).body.party?.slug ?? null;
+  const season = { name: 'Winter', slug: 'winter', kind: 'season', theme: 'winter', starts_on: null, sections: [{ name: 'A', items: [{ slug: 'gimlet' }] }] };
+
+  it('the evening lasts until 6 am at the bar', () => {
+    expect(barNight(new Date('2027-01-01T10:59:00Z'))).toBe('2026-12-31'); // 5:59 am
+    expect(barNight(new Date('2027-01-01T11:00:00Z'))).toBe('2027-01-01');
+    expect(barNight(new Date('2026-07-04T09:59:00Z'))).toBe('2026-07-03');
+    expect(barNight(new Date('2026-07-04T10:00:00Z'))).toBe('2026-07-04'); // 6 am in summer
+    // The nights the clocks change, an hour more and an hour less.
+    expect(barNight(new Date('2027-11-07T10:59:00Z'))).toBe('2027-11-06');
+    expect(barNight(new Date('2027-11-07T11:00:00Z'))).toBe('2027-11-07');
+    expect(barNight(new Date('2027-03-14T09:59:00Z'))).toBe('2027-03-13');
+    expect(barNight(new Date('2027-03-14T10:00:00Z'))).toBe('2027-03-14');
+    expect(barNight(new Date('2027-03-01T05:30:00Z'))).toBe('2027-02-28'); // 12:30 am on the first of a month
+  });
+
+  it('at 6 am after its last day, and the seasonal menu is back for guests and on the queue', async () => {
+    await now('2026-12-29T20:00:00Z');
+    await setLive((await makeParty(season)).id, true);
+    const nye = await makeParty();
+    const on = await setLive(nye.id, true); // a practice run two days early
+    expect(on.body.parties[0]).toMatchObject({ slug: 'nye-2026', ends_itself: true });
+    expect((await runPosCron(env)).party_ended).toBe(false);
+
+    await now('2027-01-01T10:59:00Z');
+    expect((await runPosCron(env)).party_ended).toBe(false);
+    expect(await onNow()).toBe('nye-2026');
+    await now('2027-01-01T11:01:00Z');
+    hub = [];
+    expect((await runPosCron(env)).party_ended).toBe(true);
+    expect(hub).toMatchObject([{ type: 'bar.updated', bar: { open: false, party: { slug: 'winter', live: true } } }]);
+    expect(await onNow()).toBe('winter');
+    expect((await runPosCron(env)).party_ended).toBe(false);
+  });
+
+  it('without a seasonal menu Bar Assistant\'s own is back, and the last day counts', async () => {
+    await now('2026-12-31T20:00:00Z');
+    await setLive((await makeParty({ ends_on: '2027-01-01' })).id, true);
+    await now('2027-01-01T18:00:00Z');
+    expect((await runPosCron(env)).party_ended).toBe(false);
+    await now('2027-01-02T12:00:00Z');
+    expect((await runPosCron(env)).party_ended).toBe(true);
+    expect(await onNow()).toBeNull();
+  });
+
+  it('never while the bar is open', async () => {
+    await now('2027-01-01T04:00:00Z');
+    await setLive((await makeParty()).id, true);
+    await api('POST', '/bar/open', undefined, { token: owner });
+    await now('2027-01-01T11:30:00Z');
+    raw().prepare('UPDATE bar_sessions SET last_activity_at = ?').run('2027-01-01T11:20:00.000Z'); // still going at 6:20 am
+    expect(await runPosCron(env)).toMatchObject({ auto_closed: false, party_ended: false });
+    expect(await onNow()).toBe('nye-2026');
+    await now('2027-01-01T16:00:00Z'); // forgotten: the bar closes by itself, and the party goes with it
+    expect(await runPosCron(env)).toMatchObject({ auto_closed: true, party_ended: true });
+    expect(hub.at(-1)).toMatchObject({ type: 'bar.updated', bar: { open: false, party: null } });
+  });
+
+  it('also when it was on before migration 0017', () => {
+    const dir = new URL('../migrations/', import.meta.url);
+    const files = readdirSync(dir).filter(f => f.endsWith('.sql')).sort();
+    const db = new DatabaseSync(':memory:');
+    for (const f of files.filter(f => f < '0017')) db.exec(readFileSync(new URL(f, dir), 'utf8'));
+    const add = db.prepare('INSERT INTO parties (id, slug, name, theme, starts_on, live, drinks, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 4, ?, ?)');
+    add.run('a', 'nye', "New Year's Eve", 'nye', '2026-12-31', 1, '', '');
+    add.run('b', 'tiki', 'Tiki', 'tiki', null, 0, '', '');
+    db.exec(readFileSync(new URL(files.find(f => f.startsWith('0017'))!, dir), 'utf8'));
+    const rows = db.prepare('SELECT slug, kind, live, live_since FROM parties ORDER BY id').all() as any[];
+    expect(rows).toMatchObject([{ slug: 'nye', kind: 'party', live: 1 }, { slug: 'tiki', kind: 'party', live: 0, live_since: null }]);
+    expect(rows[0].live_since).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/); // like toISOString
+  });
+
+  it('also when an older Worker switched it on, once the cron has seen it', async () => {
+    await now('2027-01-01T01:00:00Z');
+    const p = await makeParty();
+    raw().prepare('UPDATE parties SET live = 1 WHERE id = ?').run(p.id); // how it does that
+    await api('POST', '/bar/open', undefined, { token: owner });
+    await runPosCron(env); // in the middle of the night
+    expect((await api('GET', '/parties', undefined, { token: owner })).body.parties[0]).toMatchObject({ on: true, ends_itself: true });
+    await api('POST', '/bar/close', undefined, { token: owner });
+    await now('2027-01-01T11:05:00Z');
+    expect((await runPosCron(env)).party_ended).toBe(true);
+  });
+
+  it('but a season never does, not even one that was given a date', async () => {
+    await now('2026-12-31T20:00:00Z');
+    const on = await setLive((await makeParty({ ...season, starts_on: '2026-12-31' })).id, true);
+    expect(on.body.parties[0]).toMatchObject({ on: true, ends_itself: false });
+    await now('2027-01-05T20:00:00Z');
+    expect((await runPosCron(env)).party_ended).toBe(false);
+    expect(await onNow()).toBe('winter');
+  });
+
+  it('not when the owner saves it at that very moment', async () => {
+    await now('2026-12-31T20:00:00Z');
+    const p = await makeParty();
+    await setLive(p.id, true);
+    await now('2027-01-01T12:00:00Z');
+    const db = env.DB;
+    let saved = false;
+    // The owner gives it another day right after the cron has read it.
+    const racing = { ...env, DB: { prepare: (sql: string) => {
+      if (/SET live = 0/.test(sql) && !saved) {
+        saved = true;
+        raw().prepare("UPDATE parties SET ends_on = '2027-01-02', version = version + 1 WHERE id = ?").run(p.id);
+      }
+      return db.prepare(sql);
+    } } } as unknown as Env;
+    expect(await endPastParty(racing)).toBe(false);
+    expect(saved).toBe(true);
+    expect(await onNow()).toBe('nye-2026');
+  });
+
+  it('not when it has no date, or was switched on after its date', async () => {
+    await now('2027-02-01T20:00:00Z');
+    for (const extra of [{ slug: 'any-day', starts_on: null }, { slug: 'encore' }]) {
+      const on = await setLive((await makeParty(extra)).id, true);
+      expect(on.body.parties[0]).toMatchObject({ slug: extra.slug, ends_itself: false });
+      vi.setSystemTime(new Date('2027-02-10T20:00:00Z'));
+      expect((await runPosCron(env)).party_ended).toBe(false);
+      await now('2027-02-01T20:00:00Z');
+    }
+  });
+});
+
 describe('who sees what', () => {
   it('hides an unlisted party from everyone but bar staff', async () => {
     const p = await makeParty();
@@ -272,7 +505,7 @@ describe('building a party', () => {
     await makeParty();
     expect((await api('POST', '/parties', NYE, { token: owner })).body.code).toBe('slug_taken');
     expect(slugify('Fête à la Crème!!')).toBe('fete-a-la-creme');
-    expect((await api('POST', '/parties', { name: '***' }, { token: owner })).body.party.slug).toBe('party');
+    expect((await api('POST', '/parties', { name: '***' }, { token: owner })).body.party.slug).toBe('menu');
   });
 
   it('must be switched off before it can be deleted', async () => {
@@ -288,7 +521,7 @@ describe('building a party', () => {
     const bad = (extra: Record<string, unknown>) => typeof parsePartyInput({ ...NYE, ...extra });
     expect(bad({})).toBe('object');
     for (const extra of [
-      { name: ' \u200b ' }, { slug: 'Has Spaces' }, { slug: '-x' }, { slug: 'a'.repeat(41) }, { theme: 'neon' }, { starts_on: '2026-02-30' },
+      { name: ' \u200b ' }, { slug: 'Has Spaces' }, { slug: '-x' }, { slug: 'a'.repeat(41) }, { theme: 'neon' }, { kind: 'weekday' }, { starts_on: '2026-02-30' },
       { starts_on: '12/31/2026' }, { listed: 'yes' }, { sections: {} }, { sections: [{ name: '', items: [] }] }, { sections: [{ name: 'A' }] },
       { sections: [{ name: 'A', items: [{ slug: 'gimlet' }] }, { name: 'B', items: [{ slug: 'gimlet' }] }] },
       { sections: [{ name: 'A', items: Array.from({ length: MAX_DRINKS + 1 }, (_, i) => ({ slug: `d-${i}` })) }] },

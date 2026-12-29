@@ -151,14 +151,14 @@ await check('Best next bottle: signed-out visitors get nothing', async () => {
   }
   return '401 on all three';
 });
-await check('Party menus: live party on /bar, unknown party is 404, list is owner only', async () => {
+await check('Seasonal and party menus: tonight\'s on /bar, an unknown one is 404, list is owner only', async () => {
   const bar = await call('/bar');
   expect('party' in (bar.json ?? {}), '/bar has no party field');
   const missing = await call('/parties/no-such-party/menu');
-  expect(missing.status === 404, `unknown party returned ${missing.status}`);
+  expect(missing.status === 404, `unknown menu returned ${missing.status}`);
   const list = await call('/parties');
-  expect(list.status === 401, `party list returned ${list.status} without a login`);
-  return bar.json.party ? `live: ${bar.json.party.name}` : 'no live party';
+  expect(list.status === 401, `menu list returned ${list.status} without a login`);
+  return bar.json.party ? `on tonight: ${bar.json.party.name}` : 'Bar Assistant\'s own menu is on';
 });
 await check('Drink of the week: public answer without specs, schedule is owner only', async () => {
   const r = await call('/featured');

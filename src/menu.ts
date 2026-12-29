@@ -2,7 +2,7 @@
 import { baGet, barCocktail, barCocktailsByIds } from './ba';
 import type { Env, Role } from './env';
 import type { Offer } from './options';
-import { type PartyInfo, liveParty, partyMenu } from './parties';
+import { type PartyInfo, partyMenu, tonightsParty } from './parties';
 import { type Cocktail, fromBa, viewFor } from './views';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -21,7 +21,7 @@ export interface MenuItem {
 
 export interface Menu {
   updated_at: string | null;
-  party: PartyInfo | null; // set when this is a party menu
+  party: PartyInfo | null; // the seasonal or party menu this is; null for Bar Assistant's own
   categories: { name: string; items: MenuItem[] }[];
 }
 
@@ -30,10 +30,10 @@ export async function cocktail(env: Env, idOrSlug: string, signal?: AbortSignal)
   return fromBa(await barCocktail(env, idOrSlug, signal));
 }
 
-// Tonight's menu: the live party's menu if there is one, else Bar Assistant's.
+// Tonight's menu: the party that is on, else the seasonal menu that is on, else Bar Assistant's.
 export async function menu(env: Env, who: Role | null): Promise<Menu> {
-  const party = await liveParty(env);
-  return party ? partyMenu(env, party, who) : barMenu(env, who);
+  const party = await tonightsParty(env);
+  return party ? partyMenu(env, party, who, true) : barMenu(env, who);
 }
 
 // Flags drinks that are out tonight. They stay listed so the UI can grey them out.

@@ -15,7 +15,12 @@ with [their own changelog](https://github.com/Sticctape/sticctape.github.io/blob
 
 ## [Unreleased]
 
-Nothing yet.
+### Added
+
+- **Seasonal menus.** A menu is now for a season or for a party, and one of each can be on. The season stays on until another one takes over. A party goes on top of it, and the season is back when the party goes off. Menus made before this are parties, with the same links and QR codes. Comes with D1 migration 0017, which has to be in place before the Worker.
+- **A party with a date ends by itself.** From 6 AM in Detroit the morning after its last day it goes off as soon as the bar is closed. A party that was switched on after its date stays on until someone switches it off.
+- Three looks for menus: `spring`, `summer` and `fall`.
+- **Going back** past this version: the site first, then this Worker. What to look out for is in the README under "Seasonal and party menus".
 
 ## 2026-12-28, after the release
 

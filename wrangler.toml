@@ -66,7 +66,8 @@ enabled = true
 invocation_logs = false
 
 # Every 6 hours: copy new public photos into R2 and prune photos of cocktails no longer in the bar.
-# Every 5 minutes: POS jobs (auto-complete Ready drinks after 30 min, auto-close an idle bar night).
+# Every 5 minutes: POS jobs (auto-complete Ready drinks after 30 min, auto-close an idle bar night,
+# end a party the morning after).
 # Every night at 10:43 UTC: guests' thumbs go to Bar Assistant as ratings (src/ratings.ts).
 # src/cron.ts dispatches on the cron string, so keep these in sync with POS_CRON / PHOTO_CRON / RATINGS_CRON there.
 [triggers]
