@@ -22,6 +22,10 @@ with [their own changelog](https://github.com/Sticctape/sticctape.github.io/blob
 - Three looks for menus: `spring`, `summer` and `fall`.
 - **Going back** past this version: the site first, then this Worker. What to look out for is in the README under "Seasonal and party menus".
 
+### Security
+
+- **The shelf needs a sign-in, the guest password is enough.** `GET /shelf` was open to anyone and now answers 401 without a login. Bottle photos only open at the address a signed-in person gets, which stops working after a day or two. The old photo addresses are dead. Deploy the site first: the site from before this shows no shelf and no bottle photos with the new API.
+
 ## 2026-12-28, after the release
 
 Went live later the same day. The tag `v2026.12.28` does not have it.

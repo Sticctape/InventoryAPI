@@ -531,8 +531,8 @@ is, unopened spares and a photo. Bar Assistant still decides which ingredients a
 
 | Method | Path | Who | Notes |
 | --- | --- | --- | --- |
-| GET | `/shelf` | public | `{ bottles: [{ brand, name, kind, style, abv, photo }] }` in shelf order. Never price, level, spares, notes or links. Finished and unlisted bottles are left out |
-| GET | `/bottle-photos/<id>-<version>` | public | from R2 (`bottles/` in `streeter-photos`); a new photo gets a new URL |
+| GET | `/shelf` | any sign-in | `{ bottles: [{ brand, name, kind, style, abv, photo }] }` in shelf order. Never price, level, spares, notes or links. Finished and unlisted bottles are left out |
+| GET | `/bottle-photos/<id>-<version>/<pass>` | whoever has the pass (signed-in people get it) | from R2 (`bottles/` in `streeter-photos`); a new photo gets a new URL. The pass is part of every `photo` address, opens all bottle photos and lasts one to two days |
 | GET | `/bottles` | owner | `{ bottles, stock_checked, can_mark, ba_url }` |
 | GET | `/bottles/ingredients` | owner | what a bottle can link to: `{ ingredients: [{ id, name }] }` |
 | POST | `/bottles` | owner | `{ brand, name, kind, size_ml, level?, style?, abv?, spares?, listed?, ingredient_id?, price_cents?, bought_on?, upc?, notes?, target? }` -> 201 `{ bottle }` |
@@ -619,7 +619,7 @@ What to buy for the bar, for the site's `/shopping/`. Owner only, and it never n
 - **Low bottles are never stored**, they are worked out on every read (`shortBy` in `src/bottles.ts`): below target means on
   the list, once, until the shelf is back up. The open bottle counts until it is down to a quarter; an uncounted one counts.
 - **Bought** adds unopened spares, or a full open bottle when nothing was left. A spirit, liqueur, wine or bitters without a
-  record becomes a new 750 ml bottle, off the public shelf until the owner switches it on there (`listed`). Groceries
+  record becomes a new 750 ml bottle, off the shelf page until the owner switches it on there (`listed`). Groceries
   just leave the list.
 - Every write answers with the whole list.
 

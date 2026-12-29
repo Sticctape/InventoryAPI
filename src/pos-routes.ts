@@ -58,7 +58,7 @@ export function fail(c: C, status: number, code: string, error: string, extra: R
   return c.json({ error, code, ...extra }, status as 400);
 }
 
-function needSession(c: C): Session | Response {
+export function needSession(c: C): Session | Response {
   return c.get('session') ?? fail(c, 401, 'login_required', 'Sign in first');
 }
 

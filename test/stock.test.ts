@@ -494,7 +494,7 @@ describe('running low', () => {
     const [id] = await order(menuItem);
     await to(id!, 'ready');
     expect(await low()).toHaveLength(1);
-    for (const [path, token] of [['/rounds/mine', guest], ['/bar', null], ['/menu', guest], ['/shelf', null], ['/tabs/me/receipt', guest]] as const) {
+    for (const [path, token] of [['/rounds/mine', guest], ['/bar', null], ['/menu', guest], ['/shelf', guest], ['/tabs/me/receipt', guest]] as const) {
       const r = await api('GET', path, undefined, token);
       expect(r.status, path).toBe(200);
       expect(r.text, path).not.toMatch(/"low"|poured|pours|level_ml|stock_moves/);

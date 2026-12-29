@@ -16,7 +16,8 @@ export default {
     // The WebSocket upgrade is handled outside Hono so the 101 response passes through untouched
     // (withSecurityHeaders skips 101s; its JSON refusals still get the headers).
     if (pathname === '/api/v2/queue/ws') return withSecurityHeaders(await handleQueueSocket(req, env));
-    // Photos are public, cookie-less and cacheable: outside Hono so no CORS/auth/Vary headers apply.
+    // Photos are cookie-less and cacheable: outside Hono so no CORS/auth/Vary headers apply. Cocktail photos are public,
+    // bottle photos and song art need the code in their address.
     // Their own stricter CSP is kept.
     if (pathname.startsWith(PHOTO_PREFIX)) return withSecurityHeaders(await handlePhoto(req, env, ctx));
     if (pathname.startsWith(BOTTLE_PHOTO_PREFIX)) return withSecurityHeaders(await handleBottlePhoto(req, env, ctx));
