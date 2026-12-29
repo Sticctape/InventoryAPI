@@ -62,6 +62,7 @@ async function shelfCheck(token) {
   expect(!extra, `the shelf carries "${extra}"`);
   const photos = shelf.json.bottles.map(b => b.photo).filter(Boolean);
   if (photos[0]) {
+    expect(/\/bottle-photos\/[^/]+\/[0-9a-f]{40}$/.test(photos[0]), 'photo address has no pass in it');
     const open = async path => {
       const res = await fetch(`${new URL(BASE).origin}${path}`);
       await res.arrayBuffer();

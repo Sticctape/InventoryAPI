@@ -555,6 +555,9 @@ Deploy: `npx wrangler d1 migrations apply streeter-api --remote` (0006 only adds
 catalog was brought over on 2026-12-23 with `scripts/import-bottles.mjs`. Don't run that with `--write` again: it would add back
 imported bottles that were deleted since. It stops working when the old bottle database is deleted, planned for 2027-01-02.
 
+The version that locks the shelf goes live the other way around from most: the site first, then this Worker, then the smoke
+test. A site from before it shows no shelf and no bottle photos with this Worker, also when only the site is rolled back.
+
 ### Stock countdown
 
 A drink marked Ready takes its recipe's amounts from the bottles it pours from (`src/stock.ts`, migration 0008). Going back
@@ -773,9 +776,9 @@ a phone alert are not (they are in the queue). With `CUSTOMER_PASSWORD` set, `sc
 `scripts/smoke.mjs` checks the live API and prints each check as it runs (Node.js 22+, no install needed):
 
 ```bash
-node scripts/smoke.mjs                                    # public: bar, menu, list, detail, photos, no spec leaks, owner-only routes closed, bad password, CORS
-STAFF_PASSWORD=... FRIEND_PASSWORD=... node scripts/smoke.mjs   # + friend sees specs, staff queue, live WebSocket
-CUSTOMER_PASSWORD=... node scripts/smoke.mjs              # + guest login, and that migration 0016 is there
+node scripts/smoke.mjs                                    # public: bar, menu, list, detail, photos, no spec leaks, shelf and owner-only routes closed, bad password, CORS
+STAFF_PASSWORD=... FRIEND_PASSWORD=... node scripts/smoke.mjs   # + friend sees specs, staff queue, live WebSocket, the shelf and the lock on its photos
+CUSTOMER_PASSWORD=... node scripts/smoke.mjs              # + guest login, the shelf and the lock on its photos, and that migration 0016 is there
 ```
 
 Lines that start with `NAME=...` are for bash. In Windows PowerShell set the values first, then run the script, and close the
