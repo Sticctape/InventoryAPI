@@ -43,7 +43,7 @@ beforeEach(async () => {
 });
 
 describe('who may use it', () => {
-  it('is for the owner only, and the public shelf says nothing about targets', async () => {
+  it('is for the owner only, and the shelf page says nothing about targets', async () => {
     const id = await make({ target: 3 });
     const line = (await add({ label: 'Limes' })).body.line;
     const calls: [string, string, unknown?][] = [
@@ -60,7 +60,7 @@ describe('who may use it', () => {
     }
     expect((await api('GET', '/shopping')).headers.get('Cache-Control')).toBe('no-store');
     expect(bottle(id).target).toBe(3);
-    const shelf = await api('GET', '/shelf', undefined, null);
+    const shelf = await api('GET', '/shelf', undefined, await login('cus'));
     expect(Object.keys(shelf.body.bottles[0]).sort()).toEqual(['abv', 'brand', 'kind', 'name', 'photo', 'style']);
   });
 });
@@ -175,7 +175,7 @@ describe('things added by hand', () => {
       brand: 'Sweet Vermouth', name: 'Sweet Vermouth', kind: 'fortified', size_ml: 750, level_ml: 750, spares: 1, listed: 0, ingredient_id: 12, ingredient_name: 'Sweet Vermouth',
       bought_on: '2026-12-31',
     });
-    expect((await api('GET', '/shelf', undefined, null)).body.bottles).toEqual([]);
+    expect((await api('GET', '/shelf', undefined, await login('cus'))).body.bottles).toEqual([]);
     expect((await api('GET', '/bottles')).body.bottles).toHaveLength(1);
   });
 

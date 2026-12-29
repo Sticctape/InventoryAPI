@@ -4,8 +4,9 @@
 // Low bottles are worked out on every read (bottles.ts, shortBy) and never stored, so nothing has to keep them in step.
 // Tables: shopping_items, shopping_bought and bottles.target (migration 0007).
 import type { Context, Hono } from 'hono';
+import { photoPass } from './bottle-photos';
 import {
-  BRAND_MAX, KINDS, MAX_SPARES, MAX_TARGET, allBottles, bottleTitle, byShelf, onHand, publicBottle, shortBy, type BottleRow,
+  BRAND_MAX, KINDS, MAX_SPARES, MAX_TARGET, allBottles, bottleTitle, byShelf, guestBottle, onHand, shortBy, type BottleRow,
 } from './bottles';
 import { barToday } from './dates';
 import type { AppEnv, Env } from './env';
@@ -70,11 +71,11 @@ export function guessKind(label: string, section: Section): (typeof KINDS)[numbe
 
 // ---- The list --------------------------------------------------------------------
 
-const lineOf = (b: BottleRow, item: ItemRow | undefined, now: string) => {
+const lineOf = (b: BottleRow, item: ItemRow | undefined, now: string, pass: string) => {
   const need = item?.skip_until && item.skip_until > now ? 0 : shortBy(b);
   return {
     id: `b-${b.id}`, bottle_id: b.id, label: bottleTitle(b), section: KIND_SECTION[b.kind] ?? 'spirits' as Section, kind: b.kind,
-    ingredient_id: b.ingredient_id, photo: publicBottle(b).photo, size_ml: b.size_ml, qty: Math.max(need, item?.qty ?? 0),
+    ingredient_id: b.ingredient_id, photo: guestBottle(b, pass).photo, size_ml: b.size_ml, qty: Math.max(need, item?.qty ?? 0),
     need, have: onHand(b), level_ml: b.level_ml, target: b.target, note: item?.note ?? null,
   };
 };
@@ -82,13 +83,13 @@ type Line = Omit<ReturnType<typeof lineOf>, 'bottle_id' | 'kind' | 'photo' | 'si
   & { bottle_id: string | null; kind: string | null; photo: string | null; size_ml: number | null; have: number | null; level_ml: number | null };
 
 async function read(env: Env) {
-  const [bottles, items] = await Promise.all([
-    allBottles(env), env.DB.prepare('SELECT * FROM shopping_items ORDER BY created_at, id').all<ItemRow>(),
+  const [bottles, items, pass] = await Promise.all([
+    allBottles(env), env.DB.prepare('SELECT * FROM shopping_items ORDER BY created_at, id').all<ItemRow>(), photoPass(env),
   ]);
   const now = new Date().toISOString();
   const said = new Map(items.results.filter(i => i.bottle_id).map(i => [i.bottle_id, i]));
   bottles.sort(byShelf);
-  const lines: Line[] = bottles.map(b => lineOf(b, said.get(b.id), now)).filter(l => l.qty > 0);
+  const lines: Line[] = bottles.map(b => lineOf(b, said.get(b.id), now, pass)).filter(l => l.qty > 0);
   for (const i of items.results) {
     if (i.bottle_id) continue;
     lines.push({
@@ -302,7 +303,7 @@ async function buy(env: Env, op: string, { line, bottle, item }: { line: Line; b
         .bind(MAX_SPARES, qty, at, at, line.bottle_id),
     );
   } else if (BOTTLED.includes(line.section)) {
-    // A bottle we only know by name. Kept off the public shelf until the owner fills it in.
+    // A bottle we only know by name. Kept off the shelf page until the owner fills it in.
     const id = newId();
     steps.push(
       DB.prepare(`INSERT INTO bottles (id, brand, name, kind, size_ml, level_ml, spares, counted_at, listed, ingredient_id, ingredient_name, bought_on, created_at, updated_at)

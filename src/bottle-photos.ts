@@ -1,17 +1,23 @@
-// Bottle photos: GET /api/v2/bottle-photos/<bottle id>-<version>. They live in the same R2 bucket as the
-// cocktail photos under bottles/, which the cocktail cleanup job never lists. A new photo is a new version, so
-// a URL never changes what it shows.
+// Bottle photos: GET /api/v2/bottle-photos/<bottle id>-<version>/<pass>, for signed-in people only. They live in the
+// same R2 bucket as the cocktail photos under bottles/, which the cocktail cleanup job never lists. A new photo is a
+// new version, so a URL never changes what it shows.
+import { secretCode } from './auth';
 import type { Env } from './env';
 import { newId } from './nights';
 import { photoHeaders, readCapped, sniffImageType } from './photos';
 
 export const BOTTLE_PHOTO_PREFIX = '/api/v2/bottle-photos/';
 export const MAX_BOTTLE_PHOTO_BYTES = 5 * 1024 * 1024;
-const PATH = /^\/api\/v2\/bottle-photos\/([A-F0-9]{10})-([A-F0-9]{8})$/;
-const YEAR = 365 * 24 * 3600;
+const PATH = /^\/api\/v2\/bottle-photos\/([A-F0-9]{10})-([A-F0-9]{8})\/([0-9a-f]{40})$/;
 const DAY = 24 * 3600;
 
-export const bottlePhotoPath = (id: string, ver: string) => `${BOTTLE_PHOTO_PREFIX}${id}-${ver}`;
+// An <img> can't send a login, so the address carries a pass that only signed-in people are told. One pass opens every
+// bottle photo. There is a new one each day, and yesterday's still works, so a page left open keeps its photos.
+const passFor = (env: Env, day: number) => secretCode(`bottle-photos:${day}`, env);
+const today = () => Math.floor(Date.now() / (DAY * 1000));
+export const photoPass = (env: Env) => passFor(env, today());
+
+export const bottlePhotoPath = (id: string, ver: string, pass: string) => `${BOTTLE_PHOTO_PREFIX}${id}-${ver}/${pass}`;
 const key = (id: string, ver: string) => `bottles/${id}/${ver}`;
 
 /** Stores the photo and returns its version, or null when the body isn't an image we serve (or is too big). */
@@ -32,16 +38,21 @@ export async function handleBottlePhoto(req: Request, env: Env, ctx?: ExecutionC
   const m = PATH.exec(url.pathname);
   const notFound = () => Response.json({ error: 'Not found' }, { status: 404, headers: { 'Cache-Control': 'no-store' } });
   if (!m) return notFound();
+  if (m[3] !== await photoPass(env) && m[3] !== await passFor(env, today() - 1)) return notFound();
   const etag = `"${m[1]}-${m[2]}"`;
+  const forBrowser = `private, max-age=${DAY}, immutable`;
   if (req.headers.get('If-None-Match')?.includes(etag)) {
-    return new Response(null, { status: 304, headers: { ETag: etag, 'Cache-Control': `public, max-age=${YEAR}, immutable` } });
+    return new Response(null, { status: 304, headers: { ETag: etag, 'Cache-Control': forBrowser } });
   }
-  const send = (body: BodyInit | null, type: string) =>
-    new Response(req.method === 'HEAD' ? null : body, { headers: photoHeaders(type, etag, YEAR) });
+  const send = (body: BodyInit | null, type: string) => {
+    const headers = photoHeaders(type, etag, DAY);
+    headers.set('Cache-Control', forBrowser);
+    return new Response(req.method === 'HEAD' ? null : body, { headers });
+  };
 
-  // One edge entry per photo whatever the query string; a deleted photo is gone from the edge within a day.
+  // One edge entry per photo, whatever the pass or query string; a deleted photo is gone from the edge within a day.
   const cache = typeof caches !== 'undefined' ? (caches as unknown as { default: Cache }).default : null;
-  const cacheKey = new Request(`${url.origin}${url.pathname}`);
+  const cacheKey = new Request(`${url.origin}${BOTTLE_PHOTO_PREFIX}${m[1]}-${m[2]}`);
   const hit = await cache?.match(cacheKey);
   if (hit) return send(hit.body, hit.headers.get('Content-Type')!);
 

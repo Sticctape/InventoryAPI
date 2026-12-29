@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { app } from '../src/app';
 import { suggestIngredient } from '../src/bottle-match';
-import { handleBottlePhoto } from '../src/bottle-photos';
+import { handleBottlePhoto, photoPass } from '../src/bottle-photos';
 import { parseBottleInput } from '../src/bottles';
 import type { Env } from '../src/env';
 import { warmPhotos } from '../src/photos';
@@ -78,15 +78,24 @@ beforeEach(async () => {
 });
 
 describe('who sees what', () => {
-  it('gives everyone the shelf without prices, levels, notes or anything from Bar Assistant', async () => {
+  it('gives everyone signed in the shelf without prices, levels, notes or anything from Bar Assistant', async () => {
     const b = await make({ spares: 2 });
     await api('POST', `/bottles/${b.id}/photo`, JPEG);
-    for (const token of [null, await login('cus'), await login('frd'), await login('stf'), owner]) {
+    for (const token of [await login('cus'), await login('frd'), await login('stf'), owner]) {
       const r = await api('GET', '/shelf', undefined, token);
       expect(r.status).toBe(200);
       expect(r.body.bottles).toHaveLength(1);
       expect(Object.keys(r.body.bottles[0]).sort()).toEqual(['abv', 'brand', 'kind', 'name', 'photo', 'style']);
       expect(r.text).not.toMatch(/2299|lend|096749702756|2025-12|750|level|spare|price|ingredient|ba-ui/i);
+    }
+  });
+
+  it('tells nobody else what is on the shelf', async () => {
+    await make();
+    for (const token of [null, 'nonsense', `${await login('cus')}x`]) {
+      const r = await api('GET', '/shelf', undefined, token);
+      expect([r.status, r.body.code, r.headers.get('Cache-Control')]).toEqual([401, 'login_required', 'no-store']);
+      expect(r.text).not.toContain('Rittenhouse');
     }
   });
 
@@ -109,21 +118,21 @@ describe('who sees what', () => {
     expect(writes).toEqual([]);
   });
 
-  it('takes finished and unlisted bottles off the public shelf, but not uncounted ones', async () => {
+  it('takes finished and unlisted bottles off the shelf, but not uncounted ones', async () => {
     const a = await make({ brand: 'A' });
     await make({ brand: 'B', level: null });
     await make({ brand: 'C', listed: false });
     const d = await make({ brand: 'D', spares: 1 });
     await level(a.id, 0);
     await level(d.id, 0);
-    expect((await api('GET', '/shelf', undefined, null)).body.bottles.map((b: any) => b.brand)).toEqual(['B', 'D']);
+    expect((await api('GET', '/shelf', undefined, await login('cus'))).body.bottles.map((b: any) => b.brand)).toEqual(['B', 'D']);
   });
 
-  it('works for the public and the owner while Bar Assistant is down', async () => {
+  it('works for guests and the owner while Bar Assistant is down', async () => {
     const b = await make();
     down = true;
     later();
-    expect((await api('GET', '/shelf', undefined, null)).body.bottles).toHaveLength(1);
+    expect((await api('GET', '/shelf', undefined, await login('cus'))).body.bottles).toHaveLength(1);
     const r = await api('GET', '/bottles');
     expect(r.body).toMatchObject({ stock_checked: false, bottles: [{ ingredient: { name: 'Rye whiskey', in_stock: null, missing: false }, offer: null }] });
     expect((await level(b.id, 0)).body.bottle).toMatchObject({ level_ml: 0, offer: null });
@@ -264,7 +273,44 @@ describe('photos', () => {
     huge.set(JPEG);
     expect((await api('POST', `/bottles/${b.id}/photo`, huge)).body.code).toBe('bad_photo');
     expect((await get('/api/v2/bottle-photos/../x')).status).toBe(404);
-    expect((await get('/api/v2/bottle-photos/AAAAAAAAAA-BBBBBBBB')).status).toBe(404);
+    expect((await get(`/api/v2/bottle-photos/AAAAAAAAAA-BBBBBBBB/${await photoPass(env)}`)).status).toBe(404);
+  });
+
+  it('only opens with the pass that signed-in people get, and that one runs out', async () => {
+    const edge = new Map<string, Response>();
+    vi.stubGlobal('caches', { default: {
+      match: async (k: Request) => edge.get(k.url)?.clone(),
+      put: async (k: Request, r: Response) => { edge.set(k.url, r); },
+    } });
+    const b = await make();
+    await api('POST', `/bottles/${b.id}/photo`, JPEG);
+    const shown = async (password: string) => (await api('GET', '/shelf', undefined, await login(password))).body.bottles[0].photo as string;
+    const photo = await shown('cus');
+    expect(await shown('own'), 'one address for everyone').toBe(photo);
+    const [, address, pass] = /^(.+)\/([0-9a-f]{40})$/.exec(photo)!;
+    const ok = await get(photo);
+    expect([ok.status, ok.headers.get('Cache-Control')]).toEqual([200, 'private, max-age=86400, immutable']);
+    await Promise.all(pending.splice(0));
+    expect([...edge.keys()], 'one copy at the edge whatever the pass').toEqual([`https://streeter.cc${address}`]);
+    const etag = { headers: { 'If-None-Match': ok.headers.get('ETag')! } };
+
+    // Neither the copy at the edge nor one a browser still has gets around the pass.
+    for (const bad of [address!, `${address}/`, `${address}/${'0'.repeat(40)}`, `${address}/${pass!.toUpperCase()}`, `${address}/${pass}0`, `${address}?${pass}`]) {
+      for (const init of [undefined, { method: 'HEAD' }, etag]) {
+        const r = await get(bad, init);
+        expect([r.status, r.headers.get('Cache-Control')], bad).toEqual([404, 'no-store']);
+      }
+    }
+    const again = await get(photo, etag);
+    expect([again.status, again.headers.get('Cache-Control')]).toEqual([304, 'private, max-age=86400, immutable']);
+
+    const day = 24 * 3600_000;
+    vi.setSystemTime(Date.now() + day);
+    expect((await get(photo)).status, 'a page left open overnight').toBe(200);
+    expect(await shown('cus')).not.toBe(photo);
+    vi.setSystemTime(Date.now() + day);
+    expect((await get(photo)).status).toBe(404);
+    expect((await get(await shown('cus'))).status).toBe(200);
   });
 
   it('survives the cocktail photo cleanup', async () => {

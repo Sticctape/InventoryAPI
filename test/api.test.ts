@@ -58,13 +58,14 @@ describe('auth', () => {
     expect(await cc('GET', '/me', undefined, token)).toBe('no-store');
     expect(await cc('HEAD', '/me', undefined, token)).toBe('no-store');
     expect(await cc('POST', '/queue/ticket', undefined, token)).toBe('no-store');
+    expect(await cc('GET', '/shelf')).toBe('no-store');
+    expect(await cc('GET', '/shelf', undefined, token)).toBe('no-store');
     expect(await cc('GET', '/nope')).toBe('no-store');
     expect(await cc('GET', '/me', undefined, undefined, { Origin: 'https://evil.test' })).toBe('no-store');
     // Unchanged: what may be cached, and the preflight, which has its own max-age.
     expect(await cc('GET', '/menu')).toBe('public, max-age=15');
     expect(await cc('HEAD', '/menu')).toBe('public, max-age=15');
     expect(await cc('GET', '/cocktails')).toBe('public, max-age=300');
-    expect(await cc('GET', '/shelf')).toBe('public, max-age=60');
     const preflight = await call('OPTIONS', '/me', undefined, undefined, { 'Access-Control-Request-Method': 'GET' });
     expect([preflight.status, preflight.headers.get('Cache-Control'), preflight.headers.get('Access-Control-Max-Age')]).toEqual([204, null, '600']);
   });

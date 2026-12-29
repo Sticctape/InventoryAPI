@@ -1,14 +1,14 @@
-// Bottle routes. Anyone can see what is on the shelf (GET /shelf); everything else is owner only.
+// Bottle routes. Anyone signed in can see what is on the shelf (GET /shelf); everything else is owner only.
 import type { Context, Hono } from 'hono';
 import { ShelfWriteError, baIngredients, setInStock } from './ba-shelf';
 import { deleteBottlePhoto, storeBottlePhoto } from './bottle-photos';
 import {
-  type BottleInput, type BottleRow, type NewBottle, confirmLevel, createBottle, deleteBottle, getBottle, ingredientName, openSpare, ownerShelf, ownerView,
-  parseBottleInput, publicShelf, setLevel, setPhoto, updateBottle,
+  type BottleInput, type BottleRow, type NewBottle, confirmLevel, createBottle, deleteBottle, getBottle, guestShelf, ingredientName, openSpare, ownerShelf, ownerView,
+  parseBottleInput, setLevel, setPhoto, updateBottle,
 } from './bottles';
 import type { AppEnv } from './env';
 import { defer, jsonBody } from './http';
-import { fail, needOwner, ok } from './pos-routes';
+import { fail, needOwner, needSession, ok } from './pos-routes';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type C = Context<AppEnv>;
@@ -17,9 +17,8 @@ const isLevel = (v: unknown): v is number => Number.isInteger(v) && (v as number
 
 export function registerBottleRoutes(app: Hono<AppEnv>) {
   app.get('/shelf', async c => {
-    const bottles = await publicShelf(c.env);
-    c.header('Cache-Control', 'public, max-age=60');
-    return c.json({ bottles });
+    const s = needSession(c);
+    return s instanceof Response ? s : ok(c, { bottles: await guestShelf(c.env) });
   });
 
   app.get('/bottles', async c => {

@@ -31,6 +31,10 @@ with [their own changelog](https://github.com/Sticctape/sticctape.github.io/blob
 
 - With Bar Assistant down, the library answers 502 to a very long search too. It was 500.
 
+### Security
+
+- **The shelf needs a sign-in, the guest password is enough.** `GET /shelf` was open to anyone and now answers 401 without a login. Bottle photos only open at the address a signed-in person gets, which stops working after a day or two. The old photo addresses are dead. Deploy the site first: the site from before this shows no shelf and no bottle photos with the new API.
+
 ## 2026-12-28, after the release
 
 Went live later the same day. The tag `v2026.12.28` does not have it.
