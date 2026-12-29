@@ -151,6 +151,7 @@ export interface BarState {
   pause_message: string | null;
   eighty_six: string[];
   party: PartyInfo | null; // the seasonal or party menu that is on tonight; null for Bar Assistant's own
+  off_menu: boolean; // guests may also order what isn't on tonight's menu, as long as we can make it (src/can-make.ts)
 }
 
 // ---------------------------------------------------------------------------
@@ -166,10 +167,22 @@ export async function eightySix(env: Env, nightId: string): Promise<string[]> {
     .results.map(r => r.slug);
 }
 
+// On only when the table says so: a read that fails must not stop the bar, only the extra drinks.
+export const offMenuOn = (env: Env): Promise<boolean> =>
+  env.DB.prepare("SELECT value FROM settings WHERE key = 'off_menu'").first<{ value: string }>()
+    .then(r => r?.value === 'on', err => { console.error('Reading the off-menu switch failed', err); return false; });
+
+export async function setOffMenu(env: Env, on: boolean) {
+  await env.DB.prepare(
+    `INSERT INTO settings (key, value, updated_at) VALUES ('off_menu', ?, ?)
+     ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+  ).bind(on ? 'on' : 'off', isoNow()).run();
+}
+
 export async function barState(env: Env, night?: NightRow | null): Promise<BarState> {
   const n = night === undefined ? await currentNight(env) : night;
-  const party = await tonightsPartyInfo(env);
-  if (!n) return { open: false, night_id: null, opened_at: null, paused: false, pause_message: null, eighty_six: [], party };
+  const [party, off_menu] = await Promise.all([tonightsPartyInfo(env), offMenuOn(env)]);
+  if (!n) return { open: false, night_id: null, opened_at: null, paused: false, pause_message: null, eighty_six: [], party, off_menu };
   return {
     open: true,
     night_id: n.id,
@@ -178,6 +191,7 @@ export async function barState(env: Env, night?: NightRow | null): Promise<BarSt
     pause_message: n.paused ? n.pause_message : null,
     eighty_six: await eightySix(env, n.id),
     party,
+    off_menu,
   };
 }
 

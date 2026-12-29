@@ -4,7 +4,7 @@
 // The owner sees everything, friends and staff get a short "what to bring" list, guests get nothing.
 import type { Context, Hono } from 'hono';
 import { sha256Hex } from './auth';
-import { COCKTAIL_INCLUDES, baGet } from './ba';
+import { COCKTAIL_INCLUDES, baGet, type BaRead } from './ba';
 import { CreatorError, creatorConfigured, creatorFetch } from './creator-client';
 import type { AppEnv, Env } from './env';
 import { defer, jsonBody, role } from './http';
@@ -37,10 +37,10 @@ const BRING_TYPES: BottleType[] = ['spirit', 'liqueur', 'wine', 'bitters'];
 
 // ---- Bar Assistant data ----------------------------------------------------
 
-async function pages(env: Env, path: string): Promise<any[]> {
+async function pages(env: Env, path: string, opts: BaRead): Promise<any[]> {
   const out: any[] = [];
   for (let page = 1; page <= 20; page++) {
-    const r = await baGet<any>(env, `${path}&per_page=${PAGE_SIZE}&page=${page}`, { snapshot: true });
+    const r = await baGet<any>(env, `${path}&per_page=${PAGE_SIZE}&page=${page}`, opts);
     out.push(...(r.data ?? []));
     if (page >= Number(r.meta?.last_page ?? 1)) break;
   }
@@ -48,7 +48,11 @@ async function pages(env: Env, path: string): Promise<any[]> {
 }
 
 /** Every ingredient, with its place in the tree and whether the bar has it. */
-export const ingredientPages = (env: Env) => pages(env, '/ingredients?include=ingredientParts');
+export const ingredientPages = (env: Env, opts: BaRead = { snapshot: true }) => pages(env, '/ingredients?include=ingredientParts', opts);
+
+/** Every cocktail of the bar. */
+export const cocktailPages = (env: Env, opts: BaRead = { snapshot: true }) =>
+  pages(env, `/cocktails?bar_id=${encodeURIComponent(env.BA_BAR)}&include=${COCKTAIL_INCLUDES}`, opts);
 
 const WINE = /\b(vermouth|wine|sherry|port|porto|champagne|prosecco|cava|madeira|marsala|lillet|quinquina|sake|cremant)\b/;
 const LIQUEUR = /\b(liqueurs?|amar[oi]|aperitivos?|aperitifs?|aperol|campari|becherovka|pimms|schnapps|creme de|curacao|triple sec|chartreuse|falernum)\b/;
@@ -108,10 +112,7 @@ async function substitutes(c: C, cocktails: any[], most: number): Promise<{ subs
 
 export async function ourBar(c: C): Promise<OurBar> {
   const { env } = c;
-  const [cocktails, ingredients] = await Promise.all([
-    pages(env, `/cocktails?bar_id=${encodeURIComponent(env.BA_BAR)}&include=${COCKTAIL_INCLUDES}`),
-    ingredientPages(env),
-  ]);
+  const [cocktails, ingredients] = await Promise.all([cocktailPages(env), ingredientPages(env)]);
   const read = [cocktails, ingredients].reduce((n, list) => n + Math.max(1, Math.ceil(list.length / PAGE_SIZE)), 0);
   const { subs, unread } = await substitutes(c, cocktails, Math.max(MIN_READS, MAX_CALLS - 1 - PAGE_CALLS * read));
   return { ...buildBar(cocktails, ingredients, subs), unread };

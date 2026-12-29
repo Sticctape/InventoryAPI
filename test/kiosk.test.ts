@@ -186,7 +186,7 @@ describe('ordering', () => {
       headers: { Origin: 'https://streeter.cc', 'Content-Type': 'application/json', Authorization: `Bearer ${guest}`, 'X-Tab-Key': tab.tab_key, 'Idempotency-Key': 'phone-key-1' },
     }, env, ctx());
     expect(phone.status).toBe(201);
-    raw().exec("UPDATE items SET status = 'making' WHERE id = (SELECT MIN(id) FROM items)");
+    raw().exec("UPDATE items SET status = 'making' WHERE id = (SELECT i.id FROM items i JOIN tabs t ON t.id = i.tab_id WHERE t.kiosk = 1 LIMIT 1)");
     expect((await order(key, 'One more')).status).toBe(201);
   });
 

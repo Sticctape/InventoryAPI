@@ -47,9 +47,10 @@ export function makeD1() {
 
 export function makeKV() {
   const m = new Map<string, string>();
+  const key = (k: string) => { if (Buffer.byteLength(k) > 512) throw new Error('KV: key too long'); return k; }; // like the real one
   return {
-    get: async (k: string) => m.get(k) ?? null,
-    put: async (k: string, v: string) => { m.set(k, v); },
+    get: async (k: string) => m.get(key(k)) ?? null,
+    put: async (k: string, v: string) => { m.set(key(k), v); },
     delete: async (k: string) => { m.delete(k); },
     list: async ({ prefix = '', limit = 1000 }: { prefix?: string; limit?: number } = {}) => {
       const names = [...m.keys()].filter(k => k.startsWith(prefix)).sort();
@@ -149,6 +150,10 @@ export function mockBa(state: { down: boolean; photoBody?: Uint8Array | string; 
     if (path === '/bars/1') return ok({ data: { name: 'Streeters', invite_code: 'SECRET', search_token: 'SECRET' } });
     if (path.startsWith('/cocktails/42?') || path.startsWith('/cocktails/final-ward-1?')) return ok({ data: SPEC_COCKTAIL });
     if (path.startsWith('/cocktails/150?') || path.startsWith('/cocktails/secret-2?')) return ok({ data: OTHER_BAR_COCKTAIL });
+    if (path.startsWith('/ingredients?')) {
+      const data = SPEC_COCKTAIL.ingredients.map(i => ({ ...i.ingredient, in_bar_shelf: true, strength: 40, materialized_path: null, ingredient_parts: [] }));
+      return ok({ data, meta: { current_page: 1, last_page: 1, total: data.length } });
+    }
     if (path.startsWith('/cocktails?')) {
       // The list endpoint is scoped to the Bar-Assistant-Bar-Id bar (1), like the real one.
       const id = new URL(url).searchParams.get('filter[id]');

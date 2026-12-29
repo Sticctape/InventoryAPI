@@ -4,6 +4,7 @@ import type { Context, Hono } from 'hono';
 import { sha256Hex } from './auth';
 import { BarAssistantError } from './ba';
 import { BaWriteError, createDraft, draftCocktail, draftId, findDraftByName } from './bawrite';
+import { canMake } from './can-make';
 import { barToday } from './dates';
 import type { AppEnv, Env, Role, Session } from './env';
 import { defer, ip, jsonBody, limited, requireQueueRole, role } from './http';
@@ -13,8 +14,8 @@ import {
   type CustomSpec, type ItemRow, type ItemStatus, type NewItem, type Round, type TransitionError, ITEM_STATUSES, MAX_ITEMS_PER_ROUND, MAX_OPEN_CUSTOM_PER_TAB,
   MAX_OPEN_ITEMS_PER_TAB, MESSAGE_MAX, PAUSE_MESSAGE_MAX, REASON_MAX, IDEMPOTENCY_TTL_MS,
   applyStatus, askGuest, barState, createRound, currentNight, eightySix, expireIdempotencyKeys, getItem,
-  guestReply, itemView, messagesFor, openCounts, queueRounds, roundByKey, roundView, roundsForTab,
-  setEightySix, setPaused, setPriority, staffTransitionError, updateItemFields,
+  guestReply, itemView, messagesFor, offMenuOn, openCounts, queueRounds, roundByKey, roundView, roundsForTab,
+  setEightySix, setOffMenu, setPaused, setPriority, staffTransitionError, updateItemFields,
 } from './pos';
 import { barEvent, emit, ntfyRound, pushItemStatus } from './pos-notify';
 import { buildReceipt } from './receipt';
@@ -180,6 +181,8 @@ export interface RoundRequest {
   role: Role;
   limiterKey: string; // ORDER_LIMITER counts rounds per this
   items: NewItem[] | string; // parseRoundItems(): a string says what is wrong
+  /** Takes drinks that aren't on tonight's menu too, while staff have that switched on. */
+  offMenu?: boolean;
   /** Not held to the per-address limit, so nobody else in the house can use it up for them. */
   known: () => Promise<boolean>;
   /** For a tab that is only opened once its round is good to go, and dropped again when the round still fails. */
@@ -226,15 +229,17 @@ export async function submitRound(c: C, o: RoundRequest): Promise<Response> {
     return refuse(429, 'rate_limited', 'Slow down - too many orders, try again in a minute');
   }
 
-  // Menu drinks must be on tonight's menu and not 86'd. Customs never need Bar Assistant.
+  // A drink must be on tonight's menu, or one we can make while off-menu orders are on, and not 86'd. Customs never need Bar Assistant.
   if (items.some(i => i.type === 'menu')) {
     const available = menuCocktails(await menu(c.env, 'owner'));
     const out = new Set(await eightySix(c.env, night.id));
+    const others = o.offMenu && items.some(i => i.type === 'menu' && !available.has(i.cocktail_slug!)) && await offMenuOn(c.env)
+      ? await canMake(c) : null;
     const bad: number[] = [];
     const names: string[] = [];
     items.forEach((it, n) => {
       if (it.type !== 'menu') return;
-      const m = available.get(it.cocktail_slug!);
+      const m = available.get(it.cocktail_slug!) ?? others?.get(it.cocktail_slug!);
       if (!m || out.has(it.cocktail_slug!)) {
         bad.push(n);
         names.push(m?.name ?? it.cocktail_slug!);
@@ -458,7 +463,7 @@ export function registerPosRoutes(app: Hono<AppEnv>) {
     const { session, tab } = g;
     return submitRound(c, {
       tabId: tab.id, role: session.role, limiterKey: `round:${tab.id}`, items: parseRoundItems(await jsonBody<any>(c)),
-      known: () => knownGuest(c.env, session.role, tab.id),
+      offMenu: true, known: () => knownGuest(c.env, session.role, tab.id),
       // The owner merged this tab into another one meanwhile: the phone's key opens that one now, so the round goes there.
       elsewhere: async () => {
         const merged = await tabByKey(c.env, c.req.header('X-Tab-Key')!);
@@ -655,7 +660,7 @@ export function registerPosRoutes(app: Hono<AppEnv>) {
     return saveToBa(c, item);
   });
 
-  // ---- Bar: pause and 86 ----
+  // ---- Bar: pause, off-menu orders and 86 ----
 
   app.post('/bar/pause', async c => {
     const r = needStaff(c);
@@ -665,6 +670,18 @@ export function registerPosRoutes(app: Hono<AppEnv>) {
     const night = await currentNight(c.env);
     if (!night) return fail(c, 409, 'closed', 'The bar is closed');
     await setPaused(c.env, night.id, body.paused, cleanOptional(body.message, PAUSE_MESSAGE_MAX));
+    const bar = await barState(c.env);
+    defer(c, barEvent(c.env, bar));
+    return ok(c, bar);
+  });
+
+  // Also while the bar is closed: it stays as it is from one night to the next.
+  app.post('/bar/off-menu', async c => {
+    const r = needStaff(c);
+    if (r instanceof Response) return r;
+    const body = await jsonBody<any>(c);
+    if (typeof body?.on !== 'boolean') return fail(c, 400, 'bad_request', 'on must be true or false');
+    await setOffMenu(c.env, body.on);
     const bar = await barState(c.env);
     defer(c, barEvent(c.env, bar));
     return ok(c, bar);
