@@ -399,6 +399,14 @@ export async function setLive(env: Env, id: string, live: boolean): Promise<bool
   }
 }
 
+/**
+ * Notes when a menu was switched on if a Worker from before migration 0017 did it, because without that a party never ends
+ * by itself. For the cron, also while the bar is open: noted too late, the party would count as switched on after its date.
+ */
+export async function noteOldSwitches(env: Env, now = new Date()): Promise<void> {
+  await env.DB.prepare('UPDATE parties SET live_since = ? WHERE live = 1 AND live_since IS NULL').bind(now.toISOString()).run();
+}
+
 /** Switches off a party whose last night is over, so the seasonal or regular menu is back. For the cron, while the bar is closed. */
 export async function endPastParty(env: Env, now = new Date()): Promise<boolean> {
   const p = await env.DB.prepare(`SELECT ${SUMMARY} FROM parties WHERE live = 1 AND kind = 'party'`).first<PartyHead>();

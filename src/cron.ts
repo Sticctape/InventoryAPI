@@ -3,7 +3,7 @@ import { flushHeldRounds, pruneAlertLimits } from './alert-limits';
 import { resendHeldAlerts } from './alerts';
 import { pruneCreatorPool } from './creator-pool';
 import type { Env } from './env';
-import { endPastParty } from './parties';
+import { endPastParty, noteOldSwitches } from './parties';
 import { autoCompleteReady, barState, closeNight, currentNight, getItem, isIdle, itemView, pruneOld } from './pos';
 import { emit, pushBarClosed } from './pos-notify';
 import { warmPhotos } from './photos';
@@ -39,6 +39,7 @@ export async function runPosCron(env: Env) {
     await emit(env, 'bar.updated', { bar: await barState(env, null) });
     await pushBarClosed(env, res.items).catch(err => console.error('Push failed', err));
   }
+  await noteOldSwitches(env).catch(err => console.error('Noting when a party was switched on failed', err));
   // Never in the middle of a night: a party that runs past 6 am keeps its menu until the bar closes.
   const ended = (!night || autoClosed) && await endPastParty(env).catch(err => { console.error('Ending a party failed', err); return false; });
   if (ended) await emit(env, 'bar.updated', { bar: await barState(env) });

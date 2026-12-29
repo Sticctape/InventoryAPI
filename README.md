@@ -491,8 +491,16 @@ Assistant is down and the save adds a new drink; edits to existing drinks still 
 - Limits: 10 sections, 40 drinks. Themes are `THEMES` in `src/parties.ts`; the looks are CSS classes on the site.
 
 Deploy: `npx wrangler d1 migrations apply streeter-api --remote` **before** `npm run deploy`, because `/bar` and `/menu`
-read the table and its columns. Then deploy the site. An older Worker runs fine on the newer table: it treats every menu
-as a party, shows the party when one of each is on, and does not end parties by itself.
+read the table and its columns. Then deploy the site.
+
+Going back: **the site first, then this Worker**, and leave migration 0017 in place. An older Worker runs fine on the newer
+table. It treats every menu as a party and does not end parties by itself. Three things to know:
+
+- With a season and a party both on, it finds the party only through the index `one_live_per_kind`. Don't run
+  `PRAGMA optimize` or `ANALYZE` on the database while it is live, or switch the season off first.
+- It does not know the looks `spring`, `summer` and `fall`, and refuses to save a menu that has one. Pick another look.
+- Before this Worker goes live again, run the `UPDATE` from migration 0017 by hand. The older one does not touch `live_since`,
+  so a party could end too early.
 
 ## Drink of the week
 

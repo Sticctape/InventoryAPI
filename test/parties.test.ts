@@ -1,9 +1,10 @@
-import type { DatabaseSync } from 'node:sqlite';
+import { readFileSync, readdirSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { app } from '../src/app';
 import { runPosCron } from '../src/cron';
 import { barNight } from '../src/dates';
-import { MAX_DRINKS, parsePartyInput, slugify } from '../src/parties';
+import { MAX_DRINKS, endPastParty, parsePartyInput, slugify } from '../src/parties';
 import type { Env } from '../src/env';
 import { MENU, OTHER_BAR_COCKTAIL, SPEC_COCKTAIL, makeEnv } from './helpers';
 
@@ -269,11 +270,21 @@ describe('a seasonal menu', () => {
   it('a Worker from before this still finds the party, not the season', async () => {
     await setLive((await makeParty(WINTER)).id, true);
     await setLive((await makeParty()).id, true);
-    // The two reads it makes, and how it stores a new menu.
+    // The two reads it makes, how it switches one on, and how it stores a new menu.
     expect(raw().prepare('SELECT * FROM parties WHERE live = 1').get()).toMatchObject({ slug: 'nye-2026' });
     expect(raw().prepare('SELECT id, slug FROM parties WHERE live = 1').get()).toMatchObject({ slug: 'nye-2026' });
     raw().prepare("INSERT INTO parties (id, slug, name, created_at, updated_at) VALUES ('1', 'old', 'Old', '', '')").run();
     expect(raw().prepare("SELECT kind FROM parties WHERE id = '1'").get()).toEqual({ kind: 'party' });
+  });
+
+  it('comes second whatever the order in the table and the plan SQLite picks', async () => {
+    await setLive((await makeParty(WINTER)).id, true);
+    await setLive((await makeParty()).id, true);
+    raw().exec('ANALYZE'); // now it reads the small table from the top, where Winter is first
+    expect(raw().prepare('SELECT slug FROM parties WHERE live = 1').get()).toEqual({ slug: 'winter' });
+    expect(await tonight()).toBe('nye-2026');
+    expect((await api('GET', '/bar')).body.party.slug).toBe('nye-2026');
+    expect(await list()).toEqual([['nye-2026', true, true], ['winter', true, false]]);
   });
 });
 
@@ -287,7 +298,14 @@ describe('a party ends by itself', () => {
   it('the evening lasts until 6 am at the bar', () => {
     expect(barNight(new Date('2027-01-01T10:59:00Z'))).toBe('2026-12-31'); // 5:59 am
     expect(barNight(new Date('2027-01-01T11:00:00Z'))).toBe('2027-01-01');
+    expect(barNight(new Date('2026-07-04T09:59:00Z'))).toBe('2026-07-03');
     expect(barNight(new Date('2026-07-04T10:00:00Z'))).toBe('2026-07-04'); // 6 am in summer
+    // The nights the clocks change, an hour more and an hour less.
+    expect(barNight(new Date('2027-11-07T10:59:00Z'))).toBe('2027-11-06');
+    expect(barNight(new Date('2027-11-07T11:00:00Z'))).toBe('2027-11-07');
+    expect(barNight(new Date('2027-03-14T09:59:00Z'))).toBe('2027-03-13');
+    expect(barNight(new Date('2027-03-14T10:00:00Z'))).toBe('2027-03-14');
+    expect(barNight(new Date('2027-03-01T05:30:00Z'))).toBe('2027-02-28'); // 12:30 am on the first of a month
   });
 
   it('at 6 am after its last day, and the seasonal menu is back for guests and on the queue', async () => {
@@ -330,6 +348,61 @@ describe('a party ends by itself', () => {
     await now('2027-01-01T16:00:00Z'); // forgotten: the bar closes by itself, and the party goes with it
     expect(await runPosCron(env)).toMatchObject({ auto_closed: true, party_ended: true });
     expect(hub.at(-1)).toMatchObject({ type: 'bar.updated', bar: { open: false, party: null } });
+  });
+
+  it('also when it was on before migration 0017', () => {
+    const dir = new URL('../migrations/', import.meta.url);
+    const files = readdirSync(dir).filter(f => f.endsWith('.sql')).sort();
+    const db = new DatabaseSync(':memory:');
+    for (const f of files.filter(f => f < '0017')) db.exec(readFileSync(new URL(f, dir), 'utf8'));
+    const add = db.prepare('INSERT INTO parties (id, slug, name, theme, starts_on, live, drinks, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 4, ?, ?)');
+    add.run('a', 'nye', "New Year's Eve", 'nye', '2026-12-31', 1, '', '');
+    add.run('b', 'tiki', 'Tiki', 'tiki', null, 0, '', '');
+    db.exec(readFileSync(new URL(files.find(f => f.startsWith('0017'))!, dir), 'utf8'));
+    const rows = db.prepare('SELECT slug, kind, live, live_since FROM parties ORDER BY id').all() as any[];
+    expect(rows).toMatchObject([{ slug: 'nye', kind: 'party', live: 1 }, { slug: 'tiki', kind: 'party', live: 0, live_since: null }]);
+    expect(rows[0].live_since).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/); // like toISOString
+  });
+
+  it('also when an older Worker switched it on, once the cron has seen it', async () => {
+    await now('2027-01-01T01:00:00Z');
+    const p = await makeParty();
+    raw().prepare('UPDATE parties SET live = 1 WHERE id = ?').run(p.id); // how it does that
+    await api('POST', '/bar/open', undefined, { token: owner });
+    await runPosCron(env); // in the middle of the night
+    expect((await api('GET', '/parties', undefined, { token: owner })).body.parties[0]).toMatchObject({ on: true, ends_itself: true });
+    await api('POST', '/bar/close', undefined, { token: owner });
+    await now('2027-01-01T11:05:00Z');
+    expect((await runPosCron(env)).party_ended).toBe(true);
+  });
+
+  it('but a season never does, not even one that was given a date', async () => {
+    await now('2026-12-31T20:00:00Z');
+    const on = await setLive((await makeParty({ ...season, starts_on: '2026-12-31' })).id, true);
+    expect(on.body.parties[0]).toMatchObject({ on: true, ends_itself: false });
+    await now('2027-01-05T20:00:00Z');
+    expect((await runPosCron(env)).party_ended).toBe(false);
+    expect(await onNow()).toBe('winter');
+  });
+
+  it('not when the owner saves it at that very moment', async () => {
+    await now('2026-12-31T20:00:00Z');
+    const p = await makeParty();
+    await setLive(p.id, true);
+    await now('2027-01-01T12:00:00Z');
+    const db = env.DB;
+    let saved = false;
+    // The owner gives it another day right after the cron has read it.
+    const racing = { ...env, DB: { prepare: (sql: string) => {
+      if (/SET live = 0/.test(sql) && !saved) {
+        saved = true;
+        raw().prepare("UPDATE parties SET ends_on = '2027-01-02', version = version + 1 WHERE id = ?").run(p.id);
+      }
+      return db.prepare(sql);
+    } } } as unknown as Env;
+    expect(await endPastParty(racing)).toBe(false);
+    expect(saved).toBe(true);
+    expect(await onNow()).toBe('nye-2026');
   });
 
   it('not when it has no date, or was switched on after its date', async () => {
