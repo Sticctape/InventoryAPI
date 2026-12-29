@@ -3,7 +3,7 @@
 // (with CUSTOMER_PASSWORD it also tries one wrong PIN for a made-up tab code).
 //
 //   node scripts/smoke.mjs                                   # public checks against https://streeter.cc/api/v2
-//   STAFF_PASSWORD=... node scripts/smoke.mjs                # + staff login, queue, live WebSocket
+//   STAFF_PASSWORD=... node scripts/smoke.mjs                # + staff login, queue, live WebSocket, bottle shelf
 //   FRIEND_PASSWORD=... node scripts/smoke.mjs               # + friend sees specs
 //   CUSTOMER_PASSWORD=... [OWNER_PASSWORD=...] node scripts/smoke.mjs --pos
 //                                                            # + POS v2: opens a tab, sends one round, cancels it,
@@ -51,6 +51,29 @@ async function login(label, password) {
   const r = await call('/login', { method: 'POST', body: { password } });
   expect(r.status === 200 && r.json?.token, `login as ${label} returned ${r.status}`);
   return r.json;
+}
+
+// The shelf as a signed-in person gets it. A photo only opens at the address handed out with it.
+async function shelfCheck(token) {
+  const shelf = await call('/shelf', { token });
+  expect(shelf.status === 200 && Array.isArray(shelf.json?.bottles), `shelf returned ${shelf.status}`);
+  const allowed = new Set(['brand', 'name', 'kind', 'style', 'abv', 'photo']);
+  const extra = shelf.json.bottles.flatMap(b => Object.keys(b)).find(k => !allowed.has(k));
+  expect(!extra, `the shelf carries "${extra}"`);
+  const photos = shelf.json.bottles.map(b => b.photo).filter(Boolean);
+  if (photos[0]) {
+    expect(/\/bottle-photos\/[^/]+\/[0-9a-f]{40}$/.test(photos[0]), 'photo address has no pass in it');
+    const open = async path => {
+      const res = await fetch(`${new URL(BASE).origin}${path}`);
+      await res.arrayBuffer();
+      return res;
+    };
+    const res = await open(photos[0]);
+    expect(res.status === 200 && (res.headers.get('content-type') ?? '').startsWith('image/'), `photo returned ${res.status}`);
+    const bare = await open(photos[0].slice(0, photos[0].lastIndexOf('/')));
+    expect(bare.status === 404, `photo without its pass returned ${bare.status}`);
+  }
+  return `${shelf.json.bottles.length} bottles, ${photos.length} with a photo`;
 }
 
 async function socketCheck(token) {
@@ -174,21 +197,12 @@ await check('Now playing: nothing about it without a login', async () => {
   const r = await call('/spotify');
   expect(r.status === 401, `/spotify returned ${r.status} without a login`);
 });
-await check('Bottle shelf: no prices, levels or notes, bottle list is owner only', async () => {
-  const shelf = await call('/shelf');
-  expect(shelf.status === 200 && Array.isArray(shelf.json?.bottles), `shelf returned ${shelf.status}`);
-  const allowed = new Set(['brand', 'name', 'kind', 'style', 'abv', 'photo']);
-  const extra = shelf.json.bottles.flatMap(b => Object.keys(b)).find(k => !allowed.has(k));
-  expect(!extra, `the public shelf carries "${extra}"`);
-  const list = await call('/bottles');
-  expect(list.status === 401, `bottle list returned ${list.status} without a login`);
-  const withPhoto = shelf.json.bottles.filter(b => b.photo);
-  if (withPhoto[0]) {
-    const res = await fetch(`${new URL(BASE).origin}${withPhoto[0].photo}`);
-    expect(res.status === 200 && (res.headers.get('content-type') ?? '').startsWith('image/'), `photo returned ${res.status}`);
-    await res.arrayBuffer();
+await check('Bottle shelf: signed-out visitors get nothing', async () => {
+  for (const path of ['/shelf', '/bottles']) {
+    const r = await call(path);
+    expect(r.status === 401, `${path} returned ${r.status}`);
   }
-  return `${shelf.json.bottles.length} bottles, ${withPhoto.length} with a photo`;
+  return '401 on both';
 });
 await check('Shopping list: owner only', async () => {
   const r = await call('/shopping');
@@ -239,6 +253,7 @@ if (process.env.STAFF_PASSWORD) {
       return `${r.json.open.length} open rounds, ${r.json.done.length} done`;
     });
     await check('Live queue WebSocket', () => socketCheck(staffToken));
+    await check('Bottle shelf: no prices, levels or notes, photos need their pass', () => shelfCheck(staffToken));
   }
 }
 
@@ -250,6 +265,7 @@ if (process.env.CUSTOMER_PASSWORD) {
     expect(r.status === 401 && r.json?.code === 'tab_required', `status ${r.status} ${JSON.stringify(r.json)}`);
     return '401';
   });
+  await check('Bottle shelf: a guest login is enough', async () => shelfCheck((await login('customer', process.env.CUSTOMER_PASSWORD)).token));
   await check('POST /tabs/recover for a made-up code is 401 bad_pin (500 = migration 0016 is missing)', async () => {
     const { token } = await login('customer', process.env.CUSTOMER_PASSWORD);
     const letters = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';

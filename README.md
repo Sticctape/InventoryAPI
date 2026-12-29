@@ -531,8 +531,8 @@ is, unopened spares and a photo. Bar Assistant still decides which ingredients a
 
 | Method | Path | Who | Notes |
 | --- | --- | --- | --- |
-| GET | `/shelf` | public | `{ bottles: [{ brand, name, kind, style, abv, photo }] }` in shelf order. Never price, level, spares, notes or links. Finished and unlisted bottles are left out |
-| GET | `/bottle-photos/<id>-<version>` | public | from R2 (`bottles/` in `streeter-photos`); a new photo gets a new URL |
+| GET | `/shelf` | any sign-in | `{ bottles: [{ brand, name, kind, style, abv, photo }] }` in shelf order. Never price, level, spares, notes or links. Finished and unlisted bottles are left out |
+| GET | `/bottle-photos/<id>-<version>/<pass>` | whoever has the pass (signed-in people get it) | from R2 (`bottles/` in `streeter-photos`); a new photo gets a new URL. The pass is part of every `photo` address, opens all bottle photos and lasts one to two days |
 | GET | `/bottles` | owner | `{ bottles, stock_checked, can_mark, ba_url }` |
 | GET | `/bottles/ingredients` | owner | what a bottle can link to: `{ ingredients: [{ id, name }] }` |
 | POST | `/bottles` | owner | `{ brand, name, kind, size_ml, level?, style?, abv?, spares?, listed?, ingredient_id?, price_cents?, bought_on?, upc?, notes?, target? }` -> 201 `{ bottle }` |
@@ -554,6 +554,9 @@ is, unopened spares and a photo. Bar Assistant still decides which ingredients a
 Deploy: `npx wrangler d1 migrations apply streeter-api --remote` (0006 only adds a table) before `npm run deploy`. The old
 catalog was brought over on 2026-12-23 with `scripts/import-bottles.mjs`. Don't run that with `--write` again: it would add back
 imported bottles that were deleted since. It stops working when the old bottle database is deleted, planned for 2027-01-02.
+
+The version that locks the shelf goes live the other way around from most: the site first, then this Worker, then the smoke
+test. A site from before it shows no shelf and no bottle photos with this Worker, also when only the site is rolled back.
 
 ### Stock countdown
 
@@ -619,7 +622,7 @@ What to buy for the bar, for the site's `/shopping/`. Owner only, and it never n
 - **Low bottles are never stored**, they are worked out on every read (`shortBy` in `src/bottles.ts`): below target means on
   the list, once, until the shelf is back up. The open bottle counts until it is down to a quarter; an uncounted one counts.
 - **Bought** adds unopened spares, or a full open bottle when nothing was left. A spirit, liqueur, wine or bitters without a
-  record becomes a new 750 ml bottle, off the public shelf until the owner switches it on there (`listed`). Groceries
+  record becomes a new 750 ml bottle, off the shelf page until the owner switches it on there (`listed`). Groceries
   just leave the list.
 - Every write answers with the whole list.
 
@@ -773,9 +776,9 @@ a phone alert are not (they are in the queue). With `CUSTOMER_PASSWORD` set, `sc
 `scripts/smoke.mjs` checks the live API and prints each check as it runs (Node.js 22+, no install needed):
 
 ```bash
-node scripts/smoke.mjs                                    # public: bar, menu, list, detail, photos, no spec leaks, owner-only routes closed, bad password, CORS
-STAFF_PASSWORD=... FRIEND_PASSWORD=... node scripts/smoke.mjs   # + friend sees specs, staff queue, live WebSocket
-CUSTOMER_PASSWORD=... node scripts/smoke.mjs              # + guest login, and that migration 0016 is there
+node scripts/smoke.mjs                                    # public: bar, menu, list, detail, photos, no spec leaks, shelf and owner-only routes closed, bad password, CORS
+STAFF_PASSWORD=... FRIEND_PASSWORD=... node scripts/smoke.mjs   # + friend sees specs, staff queue, live WebSocket, the shelf and the lock on its photos
+CUSTOMER_PASSWORD=... node scripts/smoke.mjs              # + guest login, the shelf and the lock on its photos, and that migration 0016 is there
 ```
 
 Lines that start with `NAME=...` are for bash. In Windows PowerShell set the values first, then run the script, and close the

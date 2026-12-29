@@ -3,7 +3,7 @@
 // and the owner is offered to mark that in or out when the two disagree. Routes are in src/bottle-routes.ts.
 import { type BaIngredient, type BaIngredients, baIngredients } from './ba-shelf';
 import { suggestIngredient } from './bottle-match';
-import { bottlePhotoPath } from './bottle-photos';
+import { bottlePhotoPath, photoPass } from './bottle-photos';
 import type { Env } from './env';
 import { newId } from './nights';
 import { poursSinceCount } from './stock';
@@ -59,16 +59,18 @@ export const byShelf = (a: { kind: string; brand: string; name: string }, b: { k
   KINDS.indexOf(a.kind as never) - KINDS.indexOf(b.kind as never)
   || a.brand.localeCompare(b.brand, 'en', { sensitivity: 'base' }) || a.name.localeCompare(b.name, 'en', { sensitivity: 'base' });
 
-// Everything the public may know about a bottle. No price, level, spares, notes, or Bar Assistant ids.
-export const publicBottle = (b: BottleRow) => ({
+// Everything a guest may know about a bottle. No price, level, spares, notes, or Bar Assistant ids.
+// `pass` is photoPass() of src/bottle-photos.ts.
+export const guestBottle = (b: BottleRow, pass: string) => ({
   brand: b.brand, name: b.name, kind: b.kind, style: b.style, abv: b.abv,
-  photo: b.photo ? bottlePhotoPath(b.id, b.photo) : null,
+  photo: b.photo ? bottlePhotoPath(b.id, b.photo, pass) : null,
 });
 
 /** The /shelf/ page. A finished bottle is not on the shelf; one nobody has counted yet is. */
-export async function publicShelf(env: Env) {
+export async function guestShelf(env: Env) {
+  const pass = await photoPass(env);
   const r = await env.DB.prepare('SELECT * FROM bottles WHERE listed = 1 AND (level_ml IS NULL OR level_ml > 0 OR spares > 0)').all<BottleRow>();
-  return r.results.sort(byShelf).map(publicBottle);
+  return r.results.sort(byShelf).map(b => guestBottle(b, pass));
 }
 
 /** "Campari" by "Campari" is one Campari. */
@@ -87,7 +89,7 @@ const finished = (b: Pick<BottleRow, 'level_ml' | 'spares'>) => b.level_ml === 0
 // `offer` is the change to Bar Assistant's stock worth asking the owner about: 'out' when this was the last
 // bottle of an ingredient it still lists, 'in' when there is a bottle of one it lists as out. A bottle that was
 // never counted says nothing about "in", but it does keep its ingredient from being called finished.
-function ownerBottle(b: BottleRow, all: BottleRow[], ba: BaIngredients | null, pours: Map<string, number>) {
+function ownerBottle(b: BottleRow, all: BottleRow[], ba: BaIngredients | null, pours: Map<string, number>, pass: string) {
   const link: BaIngredient | null = (b.ingredient_id !== null && ba?.list.find(i => i.id === b.ingredient_id)) || null;
   let offer: 'in' | 'out' | null = null;
   if (link && ba?.checked) {
@@ -96,7 +98,7 @@ function ownerBottle(b: BottleRow, all: BottleRow[], ba: BaIngredients | null, p
   }
   const guess = b.ingredient_id === null && ba ? suggestIngredient(b, ba.list) : null;
   return {
-    id: b.id, ...publicBottle(b),
+    id: b.id, ...guestBottle(b, pass),
     size_ml: b.size_ml, level_ml: b.level_ml, spares: b.spares, counted_at: b.counted_at, listed: !!b.listed,
     pours: pours.get(b.id) ?? 0, // since counted_at; above 0 the level is the countdown's estimate
     ingredient: b.ingredient_id === null ? null : {
@@ -114,9 +116,9 @@ function ownerBottle(b: BottleRow, all: BottleRow[], ba: BaIngredients | null, p
 export const allBottles = async (env: Env) => (await env.DB.prepare('SELECT * FROM bottles').all<BottleRow>()).results;
 
 export async function ownerShelf(env: Env) {
-  const [all, ba, pours] = await Promise.all([allBottles(env), baIngredients(env), poursSinceCount(env)]);
+  const [all, ba, pours, pass] = await Promise.all([allBottles(env), baIngredients(env), poursSinceCount(env), photoPass(env)]);
   return {
-    bottles: [...all].sort(byShelf).map(b => ownerBottle(b, all, ba, pours)),
+    bottles: [...all].sort(byShelf).map(b => ownerBottle(b, all, ba, pours, pass)),
     stock_checked: !!ba?.checked,
     can_mark: !!env.BA_SHELF_TOKEN, // else the page links to Bar Assistant instead
     ba_url: env.BA_UI_URL ?? null,
@@ -124,9 +126,9 @@ export async function ownerShelf(env: Env) {
 }
 
 export async function ownerView(env: Env, id: string) {
-  const [all, ba, pours] = await Promise.all([allBottles(env), baIngredients(env), poursSinceCount(env)]);
+  const [all, ba, pours, pass] = await Promise.all([allBottles(env), baIngredients(env), poursSinceCount(env), photoPass(env)]);
   const b = all.find(x => x.id === id);
-  return b ? ownerBottle(b, all, ba, pours) : null;
+  return b ? ownerBottle(b, all, ba, pours, pass) : null;
 }
 
 export const getBottle = (env: Env, id: string) =>
