@@ -494,8 +494,9 @@ Deploy: `npx wrangler d1 migrations apply streeter-api --remote` **before** `npm
 read the table and its columns. Then deploy the site.
 
 Going back: **the site first, then this Worker**, and leave migration 0017 in place. An older Worker runs fine on the newer
-table. It treats every menu as a party and does not end parties by itself. Three things to know:
+table. It treats every menu as a party and does not end parties by itself. What to know:
 
+- Only one menu can be on with it. Switching a party on switches the season off, and the season does not come back by itself.
 - With a season and a party both on, it finds the party only through the index `one_live_per_kind`. Don't run
   `PRAGMA optimize` or `ANALYZE` on the database while it is live, or switch the season off first.
 - It does not know the looks `spring`, `summer` and `fall`, and refuses to save a menu that has one. Pick another look.
