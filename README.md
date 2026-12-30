@@ -185,6 +185,8 @@ counts the whole library (`src/library-preview.ts`). Search, filters, `sort` and
 
 - The four are drawn at random once a day, by the bar's own calendar, and are the same for everybody. A new draw for every visit
   would hand out the whole library to anyone who keeps reloading. Drinks we can make come first, then those with a photo.
+- Two drinks are not left to chance, in `src/library-preview.ts`: `ALWAYS`, the bar's own pick, is one of the four every day, and
+  `KEPT_OFF`, a drink named after a person, never is. Signed in, both are in the library like any other.
 - A login that has ended gets 401 `login_required`, not the four, because they would look like the answer to a search. The site
   then drops that login and asks to sign in again.
 - `GET /cocktails/:slug` stays open for every drink, so a link that somebody shares works. So do `/menu` and `/featured`. Bar Assistant

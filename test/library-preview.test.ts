@@ -149,6 +149,18 @@ describe('the draw', () => {
     expect(Math.max(...seen.values())).toBeLessThan(30); // 11 each on average
   });
 
+  it('always has the bar\'s pick, and never the drink that is named after a person', async () => {
+    const pick = fromBa(drink(500, { slug: 'the-squirming-coil-1', in_bar_shelf: false, images: [] }));
+    const named = fromBa(drink(501, { slug: 'somebodys-ideal-daiquiri-1' }));
+    for (let i = 0; i < 365; i++) {
+      const day = new Date(Date.UTC(2026, 0, 1 + i)).toISOString().slice(0, 10);
+      const four = (await drawPreview([...all, pick, named], day)).map(c => c.slug);
+      expect([four[0], four.length, new Set(four).size, four.includes(named.slug)], day).toEqual([pick.slug, 4, 4, false]);
+      expect(four.slice(1), 'the others stay the day\'s draw').toEqual((await draw(day)).slice(0, 3));
+    }
+    expect(await drawPreview([named], '2026-12-31'), 'not even when there is nothing else').toEqual([]);
+  });
+
   it('changes one at most when a drink comes or goes', async () => {
     const before = await draw('2026-12-30');
     const after = (await drawPreview(all.filter(c => c.slug !== before[0]), '2026-12-30')).map(c => c.slug);

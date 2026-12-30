@@ -5,13 +5,18 @@ import type { Cocktail } from './views';
 
 export const PREVIEW_SIZE = 4;
 
+/** Always one of them, whether we can make it today or not: the bar's own pick. */
+const ALWAYS = /^the-squirming-coil(-\d+)?$/;
+/** Never one of them, because it is named after a person. This repo is public, so the name isn't spelled out. */
+const KEPT_OFF = /-ideal-daiquiri(-\d+)?$/;
+
 /**
  * Drawn at random once a day, the same ones for everybody: a new draw for every visit would hand out the whole library to
- * anyone who keeps reloading. Drinks we can make come first, then those with a photo.
+ * anyone who keeps reloading. The bar's pick comes first, then drinks we can make, then those with a photo.
  */
 export async function drawPreview(all: Cocktail[], day = barToday()): Promise<Cocktail[]> {
-  const lots = await Promise.all(all.map(async drink => ({
-    drink, rank: (drink.in_stock ? 0 : 2) + (drink.image ? 0 : 1), lot: await sha256Hex(`${day}:${drink.slug}`),
+  const lots = await Promise.all(all.filter(drink => !KEPT_OFF.test(drink.slug)).map(async drink => ({
+    drink, rank: ALWAYS.test(drink.slug) ? -1 : (drink.in_stock ? 0 : 2) + (drink.image ? 0 : 1), lot: await sha256Hex(`${day}:${drink.slug}`),
   })));
   return lots.sort((a, b) => a.rank - b.rank || (a.lot < b.lot ? -1 : 1)).slice(0, PREVIEW_SIZE).map(l => l.drink);
 }
