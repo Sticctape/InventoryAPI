@@ -17,7 +17,7 @@ import { registerCreatorRoutes } from './creator';
 import { registerFeaturedRoutes } from './featured';
 import { registerGuestLinkRoutes } from './guest-link';
 import { registerBottleRoutes } from './bottle-routes';
-import { registerKioskRoutes } from './kiosk';
+import { kioskIsOn, registerKioskRoutes } from './kiosk';
 import { registerOptionRoutes } from './option-routes';
 import { menuWithOptions } from './options';
 import { registerPartyRoutes } from './party-routes';
@@ -62,7 +62,8 @@ app.use('*', async (c, next) => {
 });
 
 app.use('*', async (c, next) => {
-  c.set('session', await verifyToken(extractToken(c.req.raw), c.env));
+  const session = await verifyToken(extractToken(c.req.raw), c.env);
+  c.set('session', session?.kiosk && !await kioskIsOn(c.env, session.kiosk) ? null : session);
   await next();
   // Anything that can carry specs or personal data varies by who is asking.
   c.header('Vary', 'Origin, Authorization, X-Staff-Token, X-Tab-Key, X-POS', { append: false });

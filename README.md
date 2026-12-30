@@ -30,7 +30,7 @@ streeter.cc site, friends' phones, bar queue screen
 | `customer` | `CUSTOMER_PASSWORD`, or scanning a QR code (see "Guest sign-in code") | the above + order; 8 h sessions |
 | `friend` | `FRIEND_PASSWORD` | full specs + order; 7 day sessions |
 | `staff` / `owner` | `STAFF_PASSWORD` / `OWNER_PASSWORD` | specs, open/close the bar, run the queue; 24 h sessions |
-| kiosk | a key that staff make on a tablet | the public view + send rounds, nothing else; see "Kiosk" |
+| kiosk | a key that staff make on a tablet | the public view + send rounds, nothing else. With the tablet's PIN: a `staff` session for that tablet; see "Kiosk" |
 
 Bump `<ROLE>_TOKEN_VERSION` to sign out everyone with that role.
 
@@ -237,20 +237,23 @@ tables it doesn't know.
 
 ### Kiosk
 
-A shared tablet that guests order on without a phone (`src/kiosk.ts`, migration 0010). Staff trade their login for a
+A shared tablet that guests order on without a phone (`src/kiosk.ts`, migrations 0010 and 0020). Staff trade their login for a
 kiosk key. The key is not a role: it is only read from the `X-Kiosk-Key` header by the routes below, so every other route
 treats the tablet as a signed-out visitor. Only its SHA-256 is stored.
 
 | Method | Path | Who | Notes |
 | --- | --- | --- | --- |
-| POST | `/kiosks` | staff | 201 `{ kiosk: { id, created_at, expires_at }, kiosk_key }`; the only time the key is shown. 409 `too_many_kiosks` when 5 are on |
+| POST | `/kiosks` | staff | `{ pin? }`, 4 digits. 201 `{ kiosk: { id, created_at, expires_at, pin }, kiosk_key }`; the only time the key is shown, and `pin` only says whether there is one. 400 `bad_request`, 400 `easy_pin` (1111, 1234, 9876), 409 `too_many_kiosks` when 5 are on |
 | GET | `/kiosks` | staff | `{ kiosks }`: the ones that are on |
 | DELETE | `/kiosks/:id` | staff | switches one off; works at once |
 | GET | `/kiosk` | kiosk | `{ kiosk, bar }`: what the page polls |
 | POST | `/kiosk/rounds` | kiosk | `{ name, items }` + `Idempotency-Key`; items and refusals as in `POST /rounds`, but only drinks from tonight's menu and no custom drinks |
+| POST | `/kiosk/unlock` | kiosk | `{ pin }` gives `{ role: "staff", token }`. 403 `bad_pin`, 429 `pin_wait`, 403 `pin_off`: see "The PIN" |
+| POST | `/kiosk/pin` | kiosk | `{ password, pin }`: with the staff or owner password this kiosk gets a (new) PIN, and the answer is that of `/kiosk/unlock`. 403 `bad_password`, 400 `easy_pin` |
 | POST | `/kiosk/leave` | kiosk | `{ password }`: staff or owner, else 403 `bad_password`; switches this kiosk off |
 
 - A kiosk that is off, expired or unknown gets 401 `kiosk_off`. One lasts 18 hours (`KIOSK_TTL_MS`): a party plus the time to set up.
+  One with a PIN lasts until nobody has used it for 90 days (`KIOSK_PIN_TTL_MS`).
 - Every round opens a new tab under the name the guest typed. Its id is made from the kiosk and the `Idempotency-Key`, so a
   retry finds the same round. A refused round leaves no tab behind.
 - `ORDER_LIMITER` counts per kiosk: 6 rounds a minute on one tablet. The per-IP order limit does not hold a kiosk, so a script
@@ -263,11 +266,27 @@ treats the tablet as a signed-out visitor. Only its SHA-256 is stored.
 - A kiosk has no guest behind it: banning a tab does not stop that person at the kiosk, and "drinks tonight" starts again
   with every order. Pause the bar or switch the kiosk off instead.
 - A kiosk key does not follow the staff password. After changing `STAFF_PASSWORD` or `STAFF_TOKEN_VERSION`, switch the
-  kiosks off too (queue, Bar, Kiosk tablets), or they keep working until their 18 hours are up.
+  kiosks off too (queue, Bar, Kiosk tablets), or guests can keep ordering on them. Their PINs do end with it.
 - Tabs carry `kiosk: true`, on the queue too, and ntfy says `Mike #K7QD (kiosk): ...`. No phone gets a "ready" alert for them, so
   the bar calls the name.
 
-Deploy order: migration 0010, then the Worker, then the site. Going back to the Worker before it is safe: it ignores the column.
+**The PIN** opens the bar queue on the tablet, so nobody types the staff password there more than once.
+
+- It is short because it is worth nothing by itself: it only counts together with the key of that one tablet, and every kiosk
+  has its own. It is no password for `POST /login`.
+- Guests hold the tablet, so guessing is slow. After every fifth wrong PIN the tablet waits a minute (`pin_wait`), and after 20 in
+  a row the PIN is off (`pin_off`) until somebody types the staff password. Guests can order all the while. Tries are counted
+  per kiosk and before the check, so many at once don't get around it.
+- `pin_off` is also the answer when there is no PIN, and after a change of `STAFF_PASSWORD` or `STAFF_TOKEN_VERSION`.
+- The session is `staff`, also when the owner set the tablet up. It carries the kiosk's id and is checked against the `kiosks`
+  table with every request, so switching the kiosk off ends it at once. It costs one more D1 row read per request.
+- `kiosks` holds an HMAC of the PIN and one of the staff password, made with `JWT_SECRET` and the kiosk's id. A copy of the
+  database gives away neither.
+
+Deploy order: migration 0010, then the Worker, then the site. The same for the PIN, with migration 0020, and the kitchen panel
+(0.9.1) after the site. Going back is the other way round: the panel, the site, then the Worker. 0020 can stay. The Worker before it
+knows no PINs. Tablets that have one can still order, for up to 90 days: switch the kiosks off to end that. A queue that is open on one
+stays open until somebody taps Lock or reloads that tablet, or nobody touches it for 15 minutes.
 
 ## Cocktail photos
 

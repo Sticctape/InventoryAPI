@@ -218,9 +218,13 @@ await check('Shopping list: owner only', async () => {
   expect(r.status === 401, `status ${r.status} without a login`);
   return '401';
 });
-await check('Kiosk: off without a key, list is staff only', async () => {
-  const k = await call('/kiosk');
-  expect(k.status === 401 && k.json?.code === 'kiosk_off', `/kiosk returned ${k.status} ${JSON.stringify(k.json)}`);
+await check('Kiosk: off without a key, list is staff only (500 = migration 0020 is missing)', async () => {
+  // Only a key that could be one is looked up in the database.
+  const headers = { 'X-Kiosk-Key': 'x'.repeat(43) };
+  for (const [path, opts] of [['/kiosk'], ['/kiosk', { headers }], ['/kiosk/unlock', { method: 'POST', body: { pin: '0000' } }]]) {
+    const k = await call(path, opts);
+    expect(k.status === 401 && k.json?.code === 'kiosk_off', `${path} returned ${k.status} ${JSON.stringify(k.json)}`);
+  }
   const list = await call('/kiosks');
   expect(list.status === 401, `/kiosks returned ${list.status} without a login`);
   return '401';
