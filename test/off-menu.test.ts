@@ -256,9 +256,20 @@ describe('marked on the stock screen', () => {
     expect((await order('any-rye')).status).toBe(201);
     expect((await order('overholt-only')).body.code).toBe('unavailable');
   });
+  it('leaves a bottle alone that others stand under: no genepy is no reason to refuse Green Chartreuse', async () => {
+    shelf = [...shelf, ing(30, 'Mountain Genepy', true, { materialized_path: '8/' })];
+    bar = [...bar, drink(56, 'last-word', [line(8), line(9)])];
+    expect((await order('last-word')).status).toBe(201);
+    change(30, 0);
+    expect((await order('last-word')).status).toBe(201);
+    bottle(30, 0);
+    passes(6);
+    expect((await order('last-word')).status).toBe(201);
+  });
   const change = (id: number, inStock: number) => raw().prepare("INSERT OR REPLACE INTO stock_changes (ingredient_id, in_stock, source, at) VALUES (?, ?, 'owner', ?)").run(id, inStock, new Date(Date.now() + 5).toISOString());
   it('counts before the list is read again', async () => {
     expect((await order('overholt-only')).status).toBe(201);
+    down = true; // so there is no newer list
     change(3, 0);
     expect((await order('overholt-only')).body.code).toBe('unavailable');
     expect((await order('any-rye')).status).toBe(201);

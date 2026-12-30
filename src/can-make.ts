@@ -2,6 +2,7 @@
 // bottle count (src/bottles.ts) knows when a bottle is finished that Bar Assistant still has in stock.
 import type { Context } from 'hono';
 import { patient } from './ba';
+import { isGeneral, kindOf } from './bottle-kind';
 import type { AppEnv, Env } from './env';
 import { defer } from './http';
 import { buildShelf, finished, usedUp, type Shelved } from './options';
@@ -32,8 +33,11 @@ const above = (i: any) => (String(i.materialized_path ?? '').match(/\d+/g) ?? []
 interface Category { id: number; below: number[]; inStock: number[] }
 
 function categoriesOf(ingredients: any[]): Category[] {
+  // Only what a recipe calls for: "Gin" goes with the last gin. Green Chartreuse is a bottle of its own, whatever stands under it.
+  const names = new Map<number, string>(ingredients.map(i => [Number(i.id), String(i.name)]));
+  const general = new Set(ingredients.filter(i => isGeneral(String(i.name)) && kindOf(String(i.name), above(i).map(a => names.get(a) ?? ''), Number(i.strength) || 0)).map(i => Number(i.id)));
   const inStock = new Set<number>(ingredients.filter(i => i.in_bar_shelf).map(i => Number(i.id)));
-  const below = new Map<number, number[]>([...inStock].map(id => [id, []]));
+  const below = new Map<number, number[]>([...inStock].filter(id => general.has(id)).map(id => [id, []]));
   for (const i of ingredients) for (const up of above(i)) below.get(up)?.push(Number(i.id));
   return [...below].filter(([, ids]) => ids.length).map(([id, ids]) => ({ id, below: ids, inStock: ids.filter(b => inStock.has(b)) }))
     .sort((a, b) => a.below.length - b.below.length);
