@@ -15,9 +15,7 @@ with [their own changelog](https://github.com/Sticctape/sticctape.github.io/blob
 
 ## [Unreleased]
 
-### Changed
-
-- **The Squirming Coil is always one of the four drinks a visitor sees,** and the other three are still drawn once a day. One drink that is named after a person is never among them. Signed in, the library is the same as before. ([#46](https://github.com/Sticctape/InventoryAPI/pull/46)) Nothing to set up: no migration, no secret.
+Empty. Everything merged so far is live.
 
 ## 2026-12-30
 
@@ -29,6 +27,7 @@ with [their own changelog](https://github.com/Sticctape/sticctape.github.io/blob
 
 ### Changed
 
+- **The Squirming Coil is always one of the four drinks a visitor sees,** and the other three are still drawn once a day. One drink that is named after a person is never among them. Signed in, the library is the same as before. ([#46](https://github.com/Sticctape/InventoryAPI/pull/46)) Nothing to set up: no migration, no secret.
 - **The library is for people who sign in.** Without a login `GET /cocktails` answers with four drinks, drawn at random once a day, and says how many there are in all. Search, filters and pages do nothing there. Any login has the whole library, the guest password is enough. Tonight's menu, the drink of the week and links to one drink stay open to everybody. A drink's number in Bar Assistant no longer opens it without a login, only its name in the address does. A login that has ended gets a 401 on this route now. ([#43](https://github.com/Sticctape/InventoryAPI/pull/43)) Site half: [51](https://github.com/Sticctape/sticctape.github.io/pull/51). Nothing to set up: no migration, no secret.
 - **The shelf page has every bottle that is in stock in Bar Assistant,** not only the ones with a record of their own here. Bottles without alcohol count too, juices and syrups don't. ([#38](https://github.com/Sticctape/InventoryAPI/pull/38))
 - **Bar Assistant follows the bottles.** Counting the last bottle of something as empty marks it out, a new one marks it in, and so does buying it on the shopping list. The countdown while drinks are made is a guess, so that still asks first. ([#38](https://github.com/Sticctape/InventoryAPI/pull/38))
