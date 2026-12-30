@@ -283,9 +283,10 @@ treats the tablet as a signed-out visitor. Only its SHA-256 is stored.
 - `kiosks` holds an HMAC of the PIN and one of the staff password, made with `JWT_SECRET` and the kiosk's id. A copy of the
   database gives away neither.
 
-Deploy order: migration 0010, then the Worker, then the site. The same for the PIN, with migration 0020. Going back: the site first,
-then the Worker. 0020 can stay. The Worker before it knows no PINs: tablets that have one can still order, for up to 90 days, and a
-queue that is open on one stays signed in for up to 24 hours. Switch the kiosks off to end both.
+Deploy order: migration 0010, then the Worker, then the site. The same for the PIN, with migration 0020, and the kitchen panel
+(0.9.1) after the site. Going back is the other way round: the panel, the site, then the Worker. 0020 can stay. The Worker before it
+knows no PINs. Tablets that have one can still order, for up to 90 days: switch the kiosks off to end that. A queue that is open on one
+stays open until somebody taps Lock or reloads that tablet, or nobody touches it for 15 minutes.
 
 ## Cocktail photos
 
