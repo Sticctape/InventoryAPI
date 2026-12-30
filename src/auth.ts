@@ -34,7 +34,8 @@ export function tokenVersion(role: Role, env: Env): string {
   return String(v || '1');
 }
 
-export async function signToken(role: Role, env: Env): Promise<string> {
+/** `kiosk`: the login belongs to that tablet and ends when it is switched off (src/kiosk.ts). */
+export async function signToken(role: Role, env: Env, kiosk?: string): Promise<string> {
   const now = Math.floor(Date.now() / 1000);
   const header = b64url(enc.encode(JSON.stringify({ alg: 'HS256', typ: 'JWT' })));
   const payload = b64url(enc.encode(JSON.stringify({
@@ -43,6 +44,7 @@ export async function signToken(role: Role, env: Env): Promise<string> {
     v: tokenVersion(role, env),
     iat: now,
     exp: now + TTL[role],
+    kiosk, // left out of the JSON when there is none
   })));
   const sig = new Uint8Array(await crypto.subtle.sign('HMAC', await key(env.JWT_SECRET, 'sign'), enc.encode(`${header}.${payload}`)));
   return `${header}.${payload}.${b64url(sig)}`;
@@ -61,7 +63,7 @@ export async function verifyToken(token: string | null, env: Env): Promise<Sessi
     if (!payload.exp || Date.now() / 1000 > payload.exp) return null;
     if (!ROLES.includes(payload.sub)) return null;
     if (String(payload.v ?? '') !== tokenVersion(payload.sub, env)) return null;
-    return { role: payload.sub, jti: String(payload.jti ?? ''), exp: Number(payload.exp) };
+    return { role: payload.sub, jti: String(payload.jti ?? ''), exp: Number(payload.exp), ...(payload.kiosk ? { kiosk: String(payload.kiosk) } : {}) };
   } catch {
     return null;
   }

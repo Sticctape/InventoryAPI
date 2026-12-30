@@ -15,7 +15,9 @@ with [their own changelog](https://github.com/Sticctape/sticctape.github.io/blob
 
 ## [Unreleased]
 
-Empty. Everything merged so far is live.
+### Added
+
+- **A kiosk tablet can have a PIN that opens the bar queue on it.** Four digits in place of the staff password, on that one tablet and nowhere else. Wrong tries make it wait, and 20 in a row switch the PIN off until somebody types the staff password. A tablet with a PIN stays set up until it is switched off or hasn't been used for 90 days, instead of 18 hours. Switching it off ends the queue it opened at once. ([#41](https://github.com/Sticctape/InventoryAPI/pull/41)) Site half: [48](https://github.com/Sticctape/sticctape.github.io/pull/48). Comes with D1 migration 0020, which has to be in place before the Worker.
 
 ## 2026-12-30
 

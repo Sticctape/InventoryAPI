@@ -71,6 +71,7 @@ export interface Session {
   role: Role;
   jti: string;
   exp: number;                    // unix seconds
+  kiosk?: string;                 // opened with the PIN of this kiosk, and over when that is switched off
 }
 
 export type AppEnv = { Bindings: Env; Variables: { session: Session | null } };
