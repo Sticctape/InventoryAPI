@@ -45,8 +45,8 @@ Bump `<ROLE>_TOKEN_VERSION` to sign out everyone with that role.
 | GET | `/me` | anyone | current role |
 | GET | `/bar` | public | `name`, `subtitle`, `description`, `open` |
 | GET | `/menu` | public | tonight's menu: the party or season that is on (see "Seasonal and party menus"), else BA's; each cocktail filtered by role |
-| GET | `/cocktails` | public | `q`, `ingredient`, `tag`/`glass`/`method`/`collection` (numeric ids), `in_stock=true` (only what we can make right now, see "Off-menu drinks"), `sort`, `page`; 24 per page |
-| GET | `/cocktails/:slug` | public | filtered by role; spec roles also get `dilution_percentage` from the BA method (batch calculator), as on every route that returns cocktails |
+| GET | `/cocktails` | any signed-in role; anyone else gets four drinks, see "The library without a sign-in" | `q`, `ingredient`, `tag`/`glass`/`method`/`collection` (numeric ids), `in_stock=true` (only what we can make right now, see "Off-menu drinks"), `sort`, `page`; 24 per page |
+| GET | `/cocktails/:slug` | public, by slug only (Bar Assistant's number for a drink works with a login) | filtered by role; spec roles also get `dilution_percentage` from the BA method (batch calculator), as on every route that returns cocktails |
 | GET | `/featured` | public | the drink of the week, or null; see "Drink of the week" |
 | GET | `/song-art/:code` | whoever has the code (signed-in people get it) | cover of the song playing now; see "Now playing" |
 | POST | `/bar/open`, `/bar/close` | staff, owner | ordering only works while open |
@@ -169,13 +169,26 @@ as the login or an error, goes out as `no-store`.
 
 If Bar Assistant is down, `/menu`, `/bar` and `/cocktails` without parameters fall back to the last good copy in KV (kept for
 7 days). `/bar` only takes the bar's name and blurb from there, so without a copy it still answers, with `name: null`.
-The site's library page always sends `sort`, so there is no such copy for it.
+The site's library page always sends `sort`, so there is no such copy for it once somebody is signed in. The four drinks for
+everybody else do have one.
 Reads give up after 6 seconds, and after a time-out the saved copies are used right away for 30 seconds. A library search
 and a drink page have no saved copy, so they get 14 seconds in all, a little less than the 15 the site waits (`BA_TIMING` in `src/ba.ts`).
 
 Every answer except the WebSocket upgrade carries `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer` and a
 Content Security Policy (`src/security.ts`), so an answer opened as a page can't load anything or be shown in a frame. Photos
 and song covers have their own policy, set in `src/photos.ts`.
+
+### The library without a sign-in
+
+Without a login `GET /cocktails` answers with four drinks and `meta: { page: 1, last_page: 1, total, preview: true }`, where `total`
+counts the whole library (`src/library-preview.ts`). Search, filters, `sort` and `page` are ignored, so nothing else can be asked for.
+
+- The four are drawn at random once a day, by the bar's own calendar, and are the same for everybody. A new draw for every visit
+  would hand out the whole library to anyone who keeps reloading. Drinks we can make come first, then those with a photo.
+- A login that has ended gets 401 `login_required`, not the four, because they would look like the answer to a search. The site
+  then drops that login and asks to sign in again.
+- `GET /cocktails/:slug` stays open for every drink, so a link that somebody shares works. So do `/menu` and `/featured`. Bar Assistant
+  also finds a drink by its number. Without a login that is a 404, or counting up would list the library.
 
 ### Off-menu drinks
 
@@ -910,9 +923,9 @@ a phone alert are not (they are in the queue). With `CUSTOMER_PASSWORD` set, `sc
 `scripts/smoke.mjs` checks the live API and prints each check as it runs (Node.js 22+, no install needed):
 
 ```bash
-node scripts/smoke.mjs                                    # public: bar, menu, list, detail, photos, no spec leaks, shelf and owner-only routes closed, bad password, made-up QR code, CORS
+node scripts/smoke.mjs                                    # public: bar, menu, the four library drinks, detail, photos, no spec leaks, shelf and owner-only routes closed, bad password, made-up QR code, CORS
 STAFF_PASSWORD=... FRIEND_PASSWORD=... node scripts/smoke.mjs   # + friend sees specs, staff queue, live WebSocket, the shelf and the lock on its photos
-CUSTOMER_PASSWORD=... node scripts/smoke.mjs              # + guest login, the shelf and the lock on its photos, and that migration 0016 is there
+CUSTOMER_PASSWORD=... node scripts/smoke.mjs              # + guest login, the whole library, the shelf and the lock on its photos, and that migration 0016 is there
 ```
 
 Lines that start with `NAME=...` are for bash. In Windows PowerShell set the values first, then run the script, and close the

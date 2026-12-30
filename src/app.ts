@@ -22,9 +22,10 @@ import { registerOptionRoutes } from './option-routes';
 import { menuWithOptions } from './options';
 import { registerPartyRoutes } from './party-routes';
 import { registerInventoryRoutes } from './inventory-routes';
+import { drawPreview } from './library-preview';
 import { registerShoppingRoutes } from './shopping';
 import { nowPlaying, registerSpotifyRoutes } from './spotify';
-import { registerUnlockRoutes } from './unlocks';
+import { cocktailPages, registerUnlockRoutes } from './unlocks';
 import { withSecurityHeaders } from './security';
 import { type Cocktail, canSeeSpecs, fromBa, viewFor } from './views';
 import { broadcast, hubStub, queueEvent, vapidKeys } from './notify';
@@ -139,8 +140,20 @@ const LIST_ID_FILTERS: Record<string, string> = {
 const withStock = (x: Cocktail, can: Awaited<ReturnType<typeof canMake>>): Cocktail => ({ ...x, in_stock: can ? can.has(x.slug) : x.in_stock });
 const SORTS = new Set(['name', '-name', 'created_at', '-created_at', 'abv', '-abv', 'average_rating', '-average_rating']);
 
+/** Whatever was asked for, so a search or a page number can't get at the rest either. `total` is the whole library. */
+async function signedOutLibrary(c: Context<AppEnv>) {
+  const [all, can] = await Promise.all([cocktailPages(c.env), canMake(c)]);
+  const drinks = await drawPreview(all.map(x => withStock(fromBa(x), can)));
+  cacheFor(c, 300);
+  return c.json({ data: drinks.map(d => viewFor(d, null)), meta: { page: 1, last_page: 1, total: all.length, preview: true } });
+}
+
 // `in_stock` is what we can make right now, the same answer POST /rounds goes by. Bar Assistant's own if we can't say.
 app.get('/cocktails', async c => {
+  const who = role(c);
+  // A login that has ended is told so: four random drinks would look like the answer to a search.
+  if (!who && extractToken(c.req.raw)) return fail(c, 401, 'login_required', 'Sign in first');
+  if (!who) return signedOutLibrary(c);
   const params = new URLSearchParams({ bar_id: c.env.BA_BAR, include: COCKTAIL_INCLUDES, per_page: '24' });
   for (const [ours, theirs] of Object.entries(LIST_FILTERS)) {
     const v = c.req.query(ours);
@@ -165,8 +178,7 @@ app.get('/cocktails', async c => {
   const [raw, can] = await Promise.all([
     baGet<any>(c.env, `/cocktails?${params}`, isDefault ? { snapshot: true } : { signal: patient() }), making,
   ]);
-  const who = role(c);
-  cacheFor(c, 300);
+  c.header('Cache-Control', canSeeSpecs(who) ? 'private, no-store' : 'private, max-age=300');
   return c.json({
     data: (raw.data ?? []).map((x: any) => viewFor(withStock(fromBa(x), can), who)),
     meta: {
@@ -181,6 +193,8 @@ app.get('/cocktails/:slug', async c => {
   const slug = c.req.param('slug');
   if (!/^[a-z0-9-]{1,120}$/i.test(slug)) return c.json({ error: 'Not found' }, 404);
   const [full, can] = await Promise.all([cocktail(c.env, slug, patient()), canMake(c)]);
+  // Bar Assistant finds a drink by its number too, and counting up would list the library to anyone.
+  if (!role(c) && full.slug !== slug) return c.json({ error: 'Not found' }, 404);
   const data = viewFor(withStock(full, can), role(c));
   cacheFor(c, 300);
   return c.json(data);

@@ -57,7 +57,7 @@ async function api(method: string, path: string, body?: unknown, token: string |
 }
 const order = (...cocktails: string[]) => api('POST', '/rounds', { items: cocktails.map(cocktail => ({ type: 'menu', cocktail })) });
 const allow = (on: unknown, token: string | null = staff) => api('POST', '/bar/off-menu', { on }, token);
-const inStock = async (path = '/cocktails') => (await api('GET', path, undefined, null)).body.data.filter((c: any) => c.in_stock).map((c: any) => c.slug);
+const inStock = async (path = '/cocktails') => (await api('GET', path)).body.data.filter((c: any) => c.in_stock).map((c: any) => c.slug);
 const passes = (minutes: number) => {
   const list = JSON.parse(kv().get('can-make')!);
   kv().set('can-make', JSON.stringify({ ...list, at: list.at - minutes * 60_000 }));
@@ -330,14 +330,14 @@ describe('in_stock in the library', () => {
   });
   it('filters by it, together with a search', async () => {
     bottle(3, 0);
-    const r = await api('GET', '/cocktails?in_stock=true', undefined, null);
+    const r = await api('GET', '/cocktails?in_stock=true');
     expect(r.body.data.map((c: any) => c.slug)).toEqual(CAN.filter(s => s !== 'overholt-only'));
     expect(r.body.meta.total).toBe(5);
-    expect((await api('GET', '/cocktails?in_stock=true&q=rye', undefined, null)).body.data.map((c: any) => c.slug)).toEqual(['any-rye', 'optional-rye']);
+    expect((await api('GET', '/cocktails?in_stock=true&q=rye')).body.data.map((c: any) => c.slug)).toEqual(['any-rye', 'optional-rye']);
   });
   it('an empty shelf is an empty list, not all of them', async () => {
     bar = LIBRARY.map(c => ({ ...c, in_bar_shelf: false }));
-    expect((await api('GET', '/cocktails?in_stock=true', undefined, null)).body.data).toEqual([]);
+    expect((await api('GET', '/cocktails?in_stock=true')).body.data).toEqual([]);
   });
   it('shows no amounts, bottles or stock numbers to the public', async () => {
     for (const path of ['/cocktails', '/cocktails/any-rye', '/bar']) {
@@ -347,7 +347,7 @@ describe('in_stock in the library', () => {
   it("falls back to Bar Assistant's own answer when ours can't be worked out", async () => {
     raw().exec('DROP TABLE bottles');
     expect(await inStock()).toEqual(CAN);
-    expect((await api('GET', '/cocktails?in_stock=true', undefined, null)).body.meta.total).toBe(6);
+    expect((await api('GET', '/cocktails?in_stock=true')).body.meta.total).toBe(6);
     expect((await order('any-rye')).body.code).toBe('unavailable'); // but no order on a guess
   });
 });
@@ -423,9 +423,9 @@ describe('the saved list', () => {
   });
   it('has room for a lot of drinks: with Bar Assistant down the filtered library says so', async () => {
     bar = Array.from({ length: 150 }, (_, i) => drink(1000 + i, `drink-${i}`, [line(9)]));
-    expect((await api('GET', '/cocktails?in_stock=true', undefined, null)).body.meta.total).toBe(150);
+    expect((await api('GET', '/cocktails?in_stock=true')).body.meta.total).toBe(150);
     down = true;
-    expect((await api('GET', '/cocktails?in_stock=true&q=x', undefined, null)).status).toBe(502);
+    expect((await api('GET', '/cocktails?in_stock=true&q=x')).status).toBe(502);
   });
   it('is used even when it cannot be saved', async () => {
     env.CACHE.put = async () => { throw new Error('KV PUT failed: 429'); };

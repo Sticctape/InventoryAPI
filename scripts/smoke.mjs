@@ -138,8 +138,14 @@ await check('GET /cocktails', async () => {
   const r = await call('/cocktails');
   expect(r.status === 200, `status ${r.status} ${JSON.stringify(r.json)}`);
   expect(!leaksSpecs(r.json), 'public list leaks specs');
-  firstSlug = r.json?.data?.[0]?.slug ?? null;
-  return `${r.json?.data?.length ?? 0} on page 1`;
+  const slugs = r.json.data.map(c => c.slug).join();
+  firstSlug = r.json.data[0]?.slug ?? null;
+  expect(r.json.meta?.preview === true && r.json.data.length <= 4, `signed-out visitors get ${r.json.data.length} drinks (is the new Worker live?)`);
+  for (const q of ['?page=2', '?q=a', '?sort=-name']) {
+    const more = await call(`/cocktails${q}`);
+    expect(more.json?.data?.map(c => c.slug).join() === slugs, `${q} gets a signed-out visitor other drinks`);
+  }
+  return `signed out: ${r.json.data.length} of ${r.json.meta.total}`;
 });
 if (firstSlug) {
   await check(`GET /cocktails/${firstSlug} (public)`, async () => {
@@ -149,6 +155,13 @@ if (firstSlug) {
     return 'names only';
   });
 }
+await check('A drink opens by its name, not by its number, so nobody can count through the library', async () => {
+  const item = (await call('/menu')).json?.categories?.flatMap(c => c.items).find(i => i.type === 'cocktail' && Number.isInteger(i.id));
+  if (!item) return 'no drink on the menu to try it with';
+  const r = await call(`/cocktails/${item.id}`);
+  expect(r.status === 404, `/cocktails/${item.id} returned ${r.status} without a login`);
+  return '404';
+});
 await check('Cocktail photos go through the proxy', async () => {
   const r = await call('/cocktails');
   const all = r.json?.data ?? [];
@@ -167,14 +180,12 @@ await check('Cocktail photos go through the proxy', async () => {
   expect(bad.status === 404, `unknown image id returned ${bad.status}`);
   return `${c.slug}: thumb + full served, unknown id refused`;
 });
-await check('Off-menu drinks: the switch is on /bar, the library knows what we can make', async () => {
+await check('Off-menu drinks: the switch is on /bar, and staff only', async () => {
   const bar = await call('/bar');
   expect(typeof bar.json?.off_menu === 'boolean', '/bar has no off_menu flag (is the new Worker live?)');
-  const r = await call('/cocktails?in_stock=true');
-  expect(r.status === 200 && r.json.data.every(c => c.in_stock), `the in-stock list returned ${r.status}, or drinks we can't make`);
   const flip = await call('/bar/off-menu', { method: 'POST', body: { on: true } });
   expect(flip.status === 401, `the switch returned ${flip.status} without a login`);
-  return `off_menu=${bar.json.off_menu}, ${r.json.meta.total} drinks we can make`;
+  return `off_menu=${bar.json.off_menu}`;
 });
 await check('Best next bottle: signed-out visitors get nothing', async () => {
   for (const path of ['/unlocks', '/unlocks/bring', '/unlocks/what-if?bottle=gin']) {
@@ -294,6 +305,14 @@ if (process.env.CUSTOMER_PASSWORD) {
     return '401';
   });
   await check('Bottle shelf: a guest login is enough', async () => shelfCheck((await login('customer', process.env.CUSTOMER_PASSWORD)).token));
+  await check('Library: a guest gets all of it, and it knows what we can make', async () => {
+    const { token } = await login('customer', process.env.CUSTOMER_PASSWORD);
+    const all = await call('/cocktails', { token });
+    expect(all.status === 200 && !all.json.meta.preview && all.json.data.length === Math.min(24, all.json.meta.total), `status ${all.status}, ${all.json?.data?.length} drinks`);
+    const r = await call('/cocktails?in_stock=true', { token });
+    expect(r.status === 200 && r.json.data.every(c => c.in_stock), `the in-stock list returned ${r.status}, or drinks we can't make`);
+    return `${all.json.meta.total} drinks, ${r.json.meta.total} we can make`;
+  });
   await check('Stock: not for guests', async () => {
     const r = await call('/stock', { token: (await login('customer', process.env.CUSTOMER_PASSWORD)).token });
     expect(r.status === 403, `status ${r.status}`);
