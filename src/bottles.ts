@@ -14,7 +14,7 @@ import { cleanOptional, cleanText } from './text';
 // In shelf order. The site has the labels (src/lib/bottles.ts there).
 export const KINDS = [
   'bourbon', 'rye', 'scotch', 'whiskey', 'gin', 'vodka', 'rum', 'tequila', 'mezcal', 'brandy',
-  'liqueur', 'amaro', 'fortified', 'bitters', 'other',
+  'liqueur', 'amaro', 'fortified', 'bitters', 'zero', 'other',
 ] as const;
 export const BRAND_MAX = 60;
 export const NAME_MAX = 80;
@@ -56,8 +56,7 @@ export interface BottleRow {
 // ---------------------------------------------------------------------------
 
 export const byShelf = (a: { kind: string; brand: string; name: string }, b: { kind: string; brand: string; name: string }) =>
-  KINDS.indexOf(a.kind as never) - KINDS.indexOf(b.kind as never)
-  || a.brand.localeCompare(b.brand, 'en', { sensitivity: 'base' }) || a.name.localeCompare(b.name, 'en', { sensitivity: 'base' });
+  KINDS.indexOf(a.kind as never) - KINDS.indexOf(b.kind as never) || bottleTitle(a).localeCompare(bottleTitle(b), 'en', { sensitivity: 'base' });
 
 // Everything a guest may know about a bottle. No price, level, spares, notes, or Bar Assistant ids.
 // `pass` is photoPass() of src/bottle-photos.ts.
@@ -65,13 +64,6 @@ export const guestBottle = (b: BottleRow, pass: string) => ({
   brand: b.brand, name: b.name, kind: b.kind, style: b.style, abv: b.abv,
   photo: b.photo ? bottlePhotoPath(b.id, b.photo, pass) : null,
 });
-
-/** The /shelf/ page. A finished bottle is not on the shelf; one nobody has counted yet is. */
-export async function guestShelf(env: Env) {
-  const pass = await photoPass(env);
-  const r = await env.DB.prepare('SELECT * FROM bottles WHERE listed = 1 AND (level_ml IS NULL OR level_ml > 0 OR spares > 0)').all<BottleRow>();
-  return r.results.sort(byShelf).map(b => guestBottle(b, pass));
-}
 
 /** "Campari" by "Campari" is one Campari. */
 export const bottleTitle = (b: Pick<BottleRow, 'brand' | 'name'>) =>
@@ -84,7 +76,10 @@ export const onHand = (b: Pick<BottleRow, 'size_ml' | 'level_ml' | 'spares'>) =>
 /** How many to buy to be back at the target. */
 export const shortBy = (b: Pick<BottleRow, 'size_ml' | 'level_ml' | 'spares' | 'target'>) => Math.max(0, (b.target ?? 0) - onHand(b));
 
-const finished = (b: Pick<BottleRow, 'level_ml' | 'spares'>) => b.level_ml === 0 && b.spares === 0;
+/** Made by the shopping list (shopping.ts), and nobody looked at it since. */
+export const untouched = (b: BottleRow) => !b.listed && b.version === 1 && !b.photo && b.brand === b.name;
+
+export const finished = (b: Pick<BottleRow, 'level_ml' | 'spares'>) => b.level_ml === 0 && b.spares === 0;
 
 // `offer` is the change to Bar Assistant's stock worth asking the owner about: 'out' when this was the last
 // bottle of an ingredient it still lists, 'in' when there is a bottle of one it lists as out. A bottle that was

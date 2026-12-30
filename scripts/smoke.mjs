@@ -207,11 +207,11 @@ await check('Now playing: nothing about it without a login', async () => {
   expect(r.status === 401, `/spotify returned ${r.status} without a login`);
 });
 await check('Bottle shelf: signed-out visitors get nothing', async () => {
-  for (const path of ['/shelf', '/bottles']) {
+  for (const path of ['/shelf', '/bottles', '/stock']) {
     const r = await call(path);
     expect(r.status === 401, `${path} returned ${r.status}`);
   }
-  return '401 on both';
+  return '401';
 });
 await check('Shopping list: owner only', async () => {
   const r = await call('/shopping');
@@ -223,7 +223,7 @@ await check('Kiosk: off without a key, list is staff only', async () => {
   expect(k.status === 401 && k.json?.code === 'kiosk_off', `/kiosk returned ${k.status} ${JSON.stringify(k.json)}`);
   const list = await call('/kiosks');
   expect(list.status === 401, `/kiosks returned ${list.status} without a login`);
-  return '401 on both';
+  return '401';
 });
 await check('Bad password is refused', async () => {
   const r = await call('/login', { method: 'POST', body: { password: 'definitely-not-the-password' } });
@@ -263,6 +263,14 @@ if (process.env.STAFF_PASSWORD) {
     });
     await check('Live queue WebSocket', () => socketCheck(staffToken));
     await check('Bottle shelf: no prices, levels or notes, photos need their pass', () => shelfCheck(staffToken));
+    await check('Stock: the whole bar, and Bar Assistant can be changed (500 = migration 0019 is missing)', async () => {
+      const r = await call('/stock', { token: staffToken });
+      expect(r.status === 200 && r.json?.items?.length, `status ${r.status} ${r.json?.code ?? ''}`);
+      expect(r.json.checked, 'Bar Assistant is down, this is the last copy');
+      expect(r.json.can_mark, 'BA_SHELF_TOKEN is not set, so nothing can be marked');
+      expect(!r.json.can_add && !r.json.ba_url && r.json.items.every(i => i.bottles === null), 'staff get something that is for the owner');
+      return `${r.json.items.filter(i => i.in_stock).length} of ${r.json.items.length} in stock`;
+    });
   }
 }
 
@@ -275,6 +283,11 @@ if (process.env.CUSTOMER_PASSWORD) {
     return '401';
   });
   await check('Bottle shelf: a guest login is enough', async () => shelfCheck((await login('customer', process.env.CUSTOMER_PASSWORD)).token));
+  await check('Stock: not for guests', async () => {
+    const r = await call('/stock', { token: (await login('customer', process.env.CUSTOMER_PASSWORD)).token });
+    expect(r.status === 403, `status ${r.status}`);
+    return '403';
+  });
   await check('POST /tabs/recover for a made-up code is 401 bad_pin (500 = migration 0016 is missing)', async () => {
     const { token } = await login('customer', process.env.CUSTOMER_PASSWORD);
     const letters = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';

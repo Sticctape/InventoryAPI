@@ -2,14 +2,16 @@
 //
 // What a drink offers is worked out here from its recipe and the bar's shelf, sent along with GET /menu (names only),
 // and worked out again when a round comes in: anything that isn't offered at that moment is refused.
+import { NO_ALCOHOL, typeOf } from './bottle-kind';
 import type { Env, Role } from './env';
 import type { DrinkOptions } from './item-options';
 import { type Menu, type MenuItem, menu } from './menu';
 import { pourMl } from './stock';
+import { changesSince } from './stock-changes';
 import { cleanText } from './text';
 import type { BottleType } from './unlock-engine';
 import { plain } from './unlock-engine';
-import { bottleType, ingredientPages } from './unlocks';
+import { ingredientPages } from './unlocks';
 import { type Cocktail, viewFor } from './views';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -20,6 +22,7 @@ const BASE_NAME_MAX = 120;
 const SHELF_KEY = 'options:shelf';
 const SHELF_FRESH_MS = 5 * 60_000;
 const SHELF_KEEP_S = 7 * 24 * 3600;
+const EDGE_MS = 120_000; // what we read can be this old already, see ba.ts
 export const ALL_DRINKS = '*';
 
 /** What GET /menu says a drink can be changed to. `base` is the spirit a swap replaces. */
@@ -47,8 +50,6 @@ const FLAVORED = /\b(cream|sloe|cherry|apricot|peach|blackberry|pineapple|coconu
 // Not swapped in until the owner switches them on: overproof is a splash in a tiki drink, not a full pour in someone's sour,
 // and the rest are bottles for sipping.
 const STARTS_OFF = /\b(overproof|ardbeg|mead cask|hibiki)\b/;
-const LIQUEUR = /\b(amaretto|disaronno|limoncello|sambuca|kahlua|baileys|benedictine|drambuie|frangelico|galliano|midori)\b/; // names that don't say so
-const NO_ALCOHOL = /\b(non alcoholic|alcohol free|zero proof|mocktails?|virgin)\b/;
 const SWEET = /\b(syrups?|sugar|honey|agave|nectar|maple|grenadine|orgeat|falernum|cordial|cream of coconut|coco lopez|jam|marmalade|cola|tonic|lemonade|ginger beer|ginger ale|sweet vermouth|creme de|curacao|triple sec|cointreau|maraschino|pineapple juice|orange juice|apple juice|puree|cider)\b/;
 
 export interface Shelved {
@@ -80,9 +81,6 @@ const spiritKind = (name: string, above: string[], type: BottleType) => {
   return null;
 };
 
-const typeOf = (name: string, above: string[], strength: number): BottleType =>
-  (NO_ALCOHOL.test(plain(name)) ? 'other' : LIQUEUR.test(plain(name)) ? 'liqueur' : bottleType(name, above, strength));
-
 export function buildShelf(ingredients: any[]): Shelved[] {
   const names = new Map<number, string>(ingredients.map(i => [Number(i.id), String(i.name)]));
   const above = (i: any) => (String(i.materialized_path ?? '').match(/\d+/g) ?? []).map(Number).filter(a => a !== Number(i.id));
@@ -97,19 +95,33 @@ export function buildShelf(ingredients: any[]): Shelved[] {
   }).filter(i => i.type !== 'other' && i.type !== 'bitters');
 }
 
+interface Copy { at: number; list: Shelved[] }
+const ASK_AGAIN_MS = 30_000;
+let askAgainAt = 0; // per Worker instance, as in can-make.ts
+export const forgetShelfRead = () => { askAgainAt = 0; }; // for tests
+
 /** Never throws: with the homelab down it is the last copy, and with none at all no swaps are offered. */
-async function shelf(env: Env): Promise<Shelved[]> {
+async function shelfCopy(env: Env): Promise<Copy> {
   const raw = await env.CACHE.get(SHELF_KEY);
-  const copy = raw ? JSON.parse(raw) as { at: number; list: Shelved[] } : null;
-  if (copy && Date.now() - copy.at < SHELF_FRESH_MS) return copy.list;
+  const copy = raw ? JSON.parse(raw) as Copy : null;
+  if (copy && (Date.now() - copy.at < SHELF_FRESH_MS || Date.now() < askAgainAt)) return copy;
+  askAgainAt = Date.now() + ASK_AGAIN_MS;
   try {
-    const list = buildShelf(await ingredientPages(env));
-    await env.CACHE.put(SHELF_KEY, JSON.stringify({ at: Date.now(), list }), { expirationTtl: SHELF_KEEP_S });
-    return list;
+    const at = Date.now();
+    // Our own copy knows how old it is, which one from ba.ts doesn't: what was marked since then has to stay marked in an outage.
+    const next = { at, list: buildShelf(await ingredientPages(env, copy ? { copy: false } : undefined)) };
+    await env.CACHE.put(SHELF_KEY, JSON.stringify(next), { expirationTtl: SHELF_KEEP_S });
+    return next;
   } catch (err) {
     console.error('Reading the shelf for drink options failed', err);
-    return copy?.list ?? [];
+    return copy ?? { at: 0, list: [] };
   }
+}
+
+async function shelf(env: Env): Promise<Shelved[]> {
+  const { at, list } = await shelfCopy(env);
+  const changed = await changesSince(env, Math.max(0, at - EDGE_MS));
+  return list.map(b => (changed.has(b.id) ? { ...b, in_stock: changed.get(b.id)! } : b));
 }
 
 /** Ingredients we keep bottles of, and whether every one of them is counted as finished, whatever Bar Assistant still says. */

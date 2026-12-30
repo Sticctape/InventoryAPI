@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { app } from '../src/app';
 import type { Env } from '../src/env';
-import { buildShelf, offerFor } from '../src/options';
+import { buildShelf, offerFor, forgetShelfRead } from '../src/options';
 import { ntfyRoundMessage } from '../src/pos-notify';
 import { fromBa } from '../src/views';
 import { MENU, SPEC_COCKTAIL, makeEnv } from './helpers';
@@ -166,6 +166,25 @@ describe('GET /menu', () => {
     expect((await order({ base: 'Vida Del Maguey Mezcal' })).body.code).toBe('option_unavailable');
     bottle(41, 750);
     expect((await offered()).swaps).toEqual(['Vida Del Maguey Mezcal', 'Citadelle Gin']);
+  });
+  it('knows at once what was marked on the stock screen', async () => {
+    const change = (inStock: number) => raw().prepare("INSERT OR REPLACE INTO stock_changes (ingredient_id, in_stock, source, at) VALUES (3, ?, 'staff', ?)").run(inStock, new Date().toISOString());
+    expect((await offered()).swaps).toContain('Citadelle Gin');
+    change(0);
+    expect((await offered()).swaps).not.toContain('Citadelle Gin');
+    change(1);
+    expect((await offered()).swaps).toContain('Citadelle Gin');
+  });
+  it('still knows it in an outage, when an older list is all there is', async () => {
+    const kv = (env.CACHE as any).map;
+    expect((await offered()).swaps).toContain('Citadelle Gin');
+    const age = (minutes: number) => kv.set('options:shelf', JSON.stringify({ ...JSON.parse(kv.get('options:shelf')), at: Date.now() - minutes * 60_000 }));
+    age(10);
+    raw().prepare("INSERT INTO stock_changes (ingredient_id, in_stock, source, at) VALUES (3, 0, 'staff', ?)").run(new Date(Date.now() - 7 * 60_000).toISOString());
+    down = true;
+    forgetShelfRead();
+    expect((await offered()).swaps).not.toContain('Citadelle Gin');
+    expect((await offered()).swaps).not.toContain('Citadelle Gin');
   });
   it('still answers when the options cannot be worked out', async () => {
     raw().exec('DROP TABLE options_off');

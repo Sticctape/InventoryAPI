@@ -141,7 +141,7 @@ export async function readCapped(resp: Response | Request, max = MAX_PHOTO_BYTES
 // Fetch the photo bytes from Bar Assistant. Returns null if no candidate gives a real image.
 // `budget.left` (optional) is decremented once per upstream request, so callers can stay inside the
 // Worker subrequest limit however many candidate URLs an image has.
-export async function fetchFromBa(env: Env, image: any, variant: Variant, budget?: { left: number }): Promise<{ bytes: Uint8Array; type: string } | null> {
+export async function fetchFromBa(env: Env, image: any, variant: Variant, budget?: { left: number }, signal?: AbortSignal): Promise<{ bytes: Uint8Array; type: string } | null> {
   const headers = new Headers(baHeaders(env));
   headers.set('Accept', 'image/avif,image/webp,image/png,image/jpeg,image/*;q=0.8');
   for (const url of upstreamUrls(env, image, variant)) {
@@ -152,7 +152,7 @@ export async function fetchFromBa(env: Env, image: any, variant: Variant, budget
     let resp: Response;
     try {
       // No redirects: a 3xx could point the token-bearing request anywhere.
-      resp = await fetch(url, { headers, redirect: 'manual' });
+      resp = await fetch(url, { headers, redirect: 'manual', signal });
     } catch {
       continue;
     }
@@ -160,7 +160,7 @@ export async function fetchFromBa(env: Env, image: any, variant: Variant, budget
       await resp.body?.cancel();
       continue;
     }
-    const bytes = await readCapped(resp);
+    const bytes = await readCapped(resp).catch(() => null);
     const type = bytes && sniffImageType(bytes);
     if (bytes && type) return { bytes, type };
   }

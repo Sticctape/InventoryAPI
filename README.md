@@ -174,7 +174,7 @@ A guest can order any drink the bar can make, not only what is on tonight's menu
 - **Kiosk:** `POST /kiosk/rounds` keeps to tonight's menu.
 - The list is kept in KV (`can-make`). Whoever asks when it is older than 5 minutes still gets it, and a new one is read after
   the answer. After 15 quiet minutes the first one to ask waits for it, 2.5 seconds at most. So a change in Bar Assistant takes
-  about 5 minutes to show, sometimes with one more look, while a bottle that is finished counts at once. When Bar Assistant is down or sends an empty library, the last
+  about 5 minutes to show, sometimes with one more look, while a bottle that is finished, or anything marked on the [stock screen](#stock), counts at once. When Bar Assistant is down or sends an empty library, the last
   list is used for up to 7 days. The pages are read without `baGet`'s own copies, so an older page can't end up in a newer list.
   Reading costs one outside call for every 100 cocktails and every 100 ingredients.
 
@@ -557,29 +557,28 @@ Deploy: apply migration 0011 (it only adds a table) before `npm run deploy`, the
 ## Bottles
 
 The bottles behind the bar, in D1 (`bottles`, migration 0006): one row per product, with its size, how full the open one
-is, unopened spares and a photo. Bar Assistant still decides which ingredients are in stock; a bottle only links to one.
+is, unopened spares and a photo. A bottle links to one ingredient in Bar Assistant, and [the stock there](#stock) follows it.
 
 | Method | Path | Who | Notes |
 | --- | --- | --- | --- |
-| GET | `/shelf` | any sign-in | `{ bottles: [{ brand, name, kind, style, abv, photo }] }` in shelf order. Never price, level, spares, notes or links. Finished and unlisted bottles are left out |
-| GET | `/bottle-photos/<id>-<version>/<pass>` | whoever has the pass (signed-in people get it) | from R2 (`bottles/` in `streeter-photos`); a new photo gets a new URL. The pass is part of every `photo` address, opens all bottle photos and lasts one to two days |
+| GET | `/shelf` | any sign-in | `{ bottles: [{ brand, name, kind, style, abv, photo }] }` in shelf order: these bottles and whatever else [is in stock and comes in a bottle](#what-the-shelf-page-shows). Never price, level, spares, notes or links |
+| GET | `/bottle-photos/<id>-<version>/<pass>` | whoever has the pass (signed-in people get it) | from R2 (`bottles/` in `streeter-photos`); a new photo gets a new URL. `ba-<image>-<version>` is a picture from Bar Assistant, copied to `ingredients/` the first time somebody looks at it, and only when it belongs to an ingredient in the saved list. The pass is part of every `photo` address, opens all bottle photos and lasts one to two days |
 | GET | `/bottles` | owner | `{ bottles, stock_checked, can_mark, ba_url }` |
 | GET | `/bottles/ingredients` | owner | what a bottle can link to: `{ ingredients: [{ id, name }] }` |
 | POST | `/bottles` | owner | `{ brand, name, kind, size_ml, level?, style?, abv?, spares?, listed?, ingredient_id?, price_cents?, bought_on?, upc?, notes?, target? }` -> 201 `{ bottle }` |
 | PATCH | `/bottles/:id` | owner | `{ version, ...fields }`; 409 `stale`. Correcting the size keeps the fill and rescales the pours already counted for that bottle. It is not a recount |
 | DELETE | `/bottles/:id` | owner | takes its photo along |
 | POST | `/bottles/:id/level` | owner | `{ level }` in quarters 0-4, `{ confirm: true }` when the countdown's level looks right (409 `not_counted`), or `{ open_spare: true }` on an empty bottle (409 `no_spare`) |
-| POST | `/bottles/:id/stock` | owner | `{ in_stock }`: changes the linked ingredient in Bar Assistant |
+| POST | `/bottles/:id/stock` | owner | `{ in_stock }`: the owner's yes to `offer`, the same as `POST /stock/:id` for the linked ingredient |
 | POST, DELETE | `/bottles/:id/photo` | owner | the body is the image (JPEG, PNG, WebP, GIF or AVIF by its bytes, up to 5 MB) |
 
 - `level_ml` is what's left in the bottle being poured from. **Null means nobody has counted it**, not empty.
-- `offer` on an owner's bottle is the stock change worth asking about: `out` when the last bottle of an in-stock
-  ingredient is finished, `in` when there is a bottle of one Bar Assistant has as out. Nothing changes until `/stock` is called.
+- Counting, opening, linking or adding a bottle takes Bar Assistant along: out with the last bottle of an ingredient, in when there is
+  one again. A bottle nobody has counted says nothing, and neither does a change to its name, notes or photo.
+- `offer` on an owner's bottle is a difference that is left over: `out` when every bottle of an in-stock ingredient is finished, `in`
+  when there is a bottle of one Bar Assistant has as out. That happens when the countdown emptied the bottle, which is a guess and
+  so never changes Bar Assistant by itself, or when Bar Assistant couldn't be reached.
 - `suggestion` is the ingredient an unlinked bottle probably pours as, going by its label (`src/bottle-match.ts`).
-- Without the optional secret `BA_SHELF_TOKEN`, `can_mark` is false and the site links to Bar Assistant instead. The token's
-  user must be an admin or moderator of bar 1. Bar Assistant v6 only opens its inventory routes to tokens with ability `*`
-  (checked 2026-12-23), so this would hand a full-access token to a public Worker. Leave it unset unless that changes.
-- `src/ba-shelf.ts` is the one place that writes stock. It also drops the creator's cached shelf list.
 
 Deploy: `npx wrangler d1 migrations apply streeter-api --remote` (0006 only adds a table) before `npm run deploy`. The old
 catalog was brought over on 2026-12-23 with `scripts/import-bottles.mjs`. Don't run that with `--write` again: it would add back
@@ -587,6 +586,64 @@ imported bottles that were deleted since. It stops working when the old bottle d
 
 The version that locks the shelf goes live the other way around from most: the site first, then this Worker, then the smoke
 test. A site from before it shows no shelf and no bottle photos with this Worker, also when only the site is rolled back.
+
+### Stock
+
+What the bar has, linked both ways: the site changes Bar Assistant, and what is changed there shows up here. Bar Assistant keeps the
+list. Code: `src/inventory.ts` (what happens), `src/ba-shelf.ts` (the only place that reads and writes Bar Assistant's stock),
+`src/inventory-routes.ts`. Migration 0019.
+
+| Method | Path | Who | Notes |
+| --- | --- | --- | --- |
+| GET | `/stock` | staff, owner | `{ items: [{ id, name, in_stock, abv, up, kind, group, photo, on_shelf, bottles }], checked, can_mark, can_add, ba_url }`: every ingredient. `kind` null is not a bottle, `up` are the broader ingredients it is under, broadest first. `bottles` (ours, with levels) and `ba_url` are for the owner, staff get null. `checked` false: Bar Assistant is down and this is the last copy |
+| POST | `/stock/:id` | staff, owner | `{ in_stock }` -> `{ items, bottles }`: everything that changed, and what it did to our bottles (`emptied`, `restored`, `full` or null) |
+| POST | `/stock` | owner | `{ name, kind, abv?, parent_id?, in_stock?, photo? }` -> 201 `{ item, id, in_stock, photo_saved }`. Creates the ingredient in Bar Assistant, in stock unless told otherwise. `kind` null: not a bottle. `photo` is a `data:` address |
+| POST | `/stock/:id/shelf` | owner | `{ shown?, kind? }` -> `{ item }`: whether the shelf page shows it while it is in stock, and as what |
+
+Errors: 409 `exists` with the `item` that has the same words in its name, 400 `unknown_parent`, 400 `bad_photo`, 404
+`unknown_ingredient`, 502 `ba_forbidden`, 503 `ba_unavailable`, 503 `not_configured`, 503 `library_unavailable`.
+
+- **Bar Assistant first.** Nothing changes here when it refuses or can't be reached. The answer says so and the owner tries again.
+  When there was no answer in time it looks what Bar Assistant has now, and goes on if the change is there.
+- **Marking out empties our bottles of it,** spares too. In again within 30 minutes, or within a day when there were spares, was a wrong
+  tap: they are as they were. Otherwise, or when there was next to nothing left, the one counted last is a full one. The same happens
+  when Bar Assistant itself says it is back in.
+- **What the countdown emptied** is out on the stock screen, although Bar Assistant still has it in until the owner answers `offer`.
+  Its drinks are off already, and marking it in makes the bottle a full one.
+- **General entries** like "Gin" go out with the last bottle under them, or every gin drink could still be ordered, and are back with
+  the first one that comes in. Which names are general is a list of words in `src/bottle-kind.ts`.
+- **Shopping:** what was bought goes in, an undone purchase takes it out again.
+- **One at a time.** Bar Assistant reads its whole stock, changes it and writes all of it back, so of two changes at once it would lose
+  one. `stock_turn` lets one through at a time. A turn that was never given back ends after 15 seconds. A change goes on when the phone
+  that sent it is gone.
+- **Saved copies:** the ingredients are kept in KV (`stock:ingredients`): 15 seconds for the stock screen, 5 minutes for guests, who
+  don't wait for a new one. `stock_changes` holds what was marked here, newer than any copy, so `/shelf`, `/cocktails`, the off-menu
+  check and the swaps go by it at once. Something changed in Bar Assistant itself takes up to about 5 minutes to get there.
+- Editing, renaming and deleting an ingredient is done in Bar Assistant. The site links to it.
+
+#### What the shelf page shows
+
+In stock in Bar Assistant, and a bottle: a spirit, liqueur, amaro, wine, bitters, or something without alcohol that is sold in their
+place. No juices, syrups or groceries. `kindOf` in `src/bottle-kind.ts` decides from the name, the broader ingredients and the
+strength. A general entry only counts when nothing more specific is in stock and it has a picture (a wine doesn't need one). What the owner said on the stock
+screen wins (`shelf_picks`). Something we keep a bottle of goes by that bottle: its photo, its kind, its "show it" switch, and it is
+gone when it is finished. A bottle that isn't linked shows next to its ingredient, so link it. When Bar Assistant is down the last copy is used, up to a week old.
+
+#### The key that may change Bar Assistant
+
+`BA_SHELF_TOKEN` is a secret on the Worker. No answer and no log line has it, and the browser only talks to the routes above, which
+check who is signed in. Without it everything here is read-only: `can_mark` and `can_add` are false and changes answer 503
+`not_configured`.
+
+Bar Assistant 6 only opens its inventory routes to a token with ability `*`, for the bar's creator or a member with the role **Admin**,
+and its own pages can't make one. So give it a user of its own that is Admin of this bar and a member of no other, and create the
+token in its database console: `$user->createToken('streeter.cc stock', ['*'])->plainTextToken`. Then
+`npx wrangler secret put BA_SHELF_TOKEN`. To shut the site out, delete that user's token in Bar Assistant, or
+`npx wrangler secret delete BA_SHELF_TOKEN`.
+
+Deploy: apply migration 0019 (three new tables) before the Worker, then the site. The Worker before it runs fine with 0019 and with
+the secret set. Undo the site first, then this Worker: the stock page has nothing to talk to without it. After undoing both, bottles that were saved as
+"Non-alcoholic" need a kind the older version knows: `UPDATE bottles SET kind = 'other' WHERE kind = 'zero'`.
 
 ### Stock countdown
 
@@ -636,7 +693,7 @@ Deploy: migration 0013 first (it only adds a table; `/unlocks` reads it), then `
 
 ## Shopping list
 
-What to buy for the bar, for the site's `/shopping/`. Owner only, and it never needs Bar Assistant. Data: `bottles.target`,
+What to buy for the bar, for the site's `/shopping/`. Owner only, and it works without Bar Assistant. Data: `bottles.target`,
 `shopping_items` and `shopping_bought` (migration 0007).
 
 | Method | Path | Notes |
@@ -651,7 +708,8 @@ What to buy for the bar, for the site's `/shopping/`. Owner only, and it never n
 
 - **Low bottles are never stored**, they are worked out on every read (`shortBy` in `src/bottles.ts`): below target means on
   the list, once, until the shelf is back up. The open bottle counts until it is down to a quarter; an uncounted one counts.
-- **Bought** adds unopened spares, or a full open bottle when nothing was left. A spirit, liqueur, wine or bitters without a
+- **Bought** adds unopened spares, or a full open bottle when nothing was left, and marks the ingredient in stock in Bar Assistant.
+  That gets 2.5 seconds before the answer and goes on after it, so the list keeps working when the homelab is out of reach. A spirit, liqueur, wine or bitters without a
   record becomes a new 750 ml bottle, off the shelf page until the owner switches it on there (`listed`). Groceries
   just leave the list.
 - Every write answers with the whole list.

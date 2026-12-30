@@ -1,13 +1,15 @@
 // Bottle routes. Anyone signed in can see what is on the shelf (GET /shelf); everything else is owner only.
 import type { Context, Hono } from 'hono';
-import { ShelfWriteError, baIngredients, setInStock } from './ba-shelf';
+import { baIngredients } from './ba-shelf';
 import { deleteBottlePhoto, storeBottlePhoto } from './bottle-photos';
 import {
-  type BottleInput, type BottleRow, type NewBottle, confirmLevel, createBottle, deleteBottle, getBottle, guestShelf, ingredientName, openSpare, ownerShelf, ownerView,
+  type BottleInput, type BottleRow, type NewBottle, confirmLevel, createBottle, deleteBottle, getBottle, ingredientName, openSpare, ownerShelf, ownerView,
   parseBottleInput, setLevel, setPhoto, updateBottle,
 } from './bottles';
 import type { AppEnv } from './env';
-import { defer, jsonBody } from './http';
+import { defer, jsonBody, seeThrough } from './http';
+import { followBottles, guestShelf, markStock } from './inventory';
+import { writeError } from './inventory-routes';
 import { fail, needOwner, needSession, ok } from './pos-routes';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -18,7 +20,7 @@ const isLevel = (v: unknown): v is number => Number.isInteger(v) && (v as number
 export function registerBottleRoutes(app: Hono<AppEnv>) {
   app.get('/shelf', async c => {
     const s = needSession(c);
-    return s instanceof Response ? s : ok(c, { bottles: await guestShelf(c.env) });
+    return s instanceof Response ? s : ok(c, { bottles: await guestShelf(c.env, job => defer(c, job)) });
   });
 
   app.get('/bottles', async c => {
@@ -51,6 +53,7 @@ export function registerBottleRoutes(app: Hono<AppEnv>) {
     try {
       const id = await createBottle(c.env, input as NewBottle, link, level, legacy);
       if (!id) return fail(c, 409, 'too_many', 'The shelf is full');
+      await seeThrough(c, followBottles(c.env, input.ingredient_id ?? null, 'owner'));
       return ok(c, { bottle: await ownerView(c.env, id) }, 201);
     } catch (err) {
       if (/UNIQUE/i.test(String(err))) return fail(c, 409, 'imported', 'That bottle was imported before');
@@ -72,6 +75,10 @@ export function registerBottleRoutes(app: Hono<AppEnv>) {
     if (!await updateBottle(c.env, b.id, body.version, input, link)) {
       return fail(c, 409, 'stale', 'This bottle was changed somewhere else. Reload it and try again.');
     }
+    // Only for what says something about the stock: a new note on a bottle must not undo what was marked in Bar Assistant.
+    if (input.ingredient_id !== undefined || (input.spares !== undefined && input.spares !== b.spares)) {
+      await seeThrough(c, followBottles(c.env, input.ingredient_id === undefined ? b.ingredient_id : input.ingredient_id, 'owner'));
+    }
     return view(c, b.id);
   });
 
@@ -83,7 +90,7 @@ export function registerBottleRoutes(app: Hono<AppEnv>) {
     return ok(c, { ok: true });
   });
 
-  // { level: 0-4 }, { confirm: true } or { open_spare: true }. Never touches Bar Assistant: the answer's `offer` says what to ask.
+  // { level: 0-4 }, { confirm: true } or { open_spare: true }. Bar Assistant follows. When it couldn't, the answer's `offer` says what to ask.
   app.post('/bottles/:id/level', async c => {
     const b = await ownBottle(c);
     if (b instanceof Response) return b;
@@ -97,10 +104,11 @@ export function registerBottleRoutes(app: Hono<AppEnv>) {
     } else {
       return fail(c, 400, 'bad_request', 'level is 0 to 4 quarters');
     }
+    await seeThrough(c, followBottles(c.env, b.ingredient_id, 'owner'));
     return view(c, b.id);
   });
 
-  // The owner said yes to marking this bottle's ingredient in or out in Bar Assistant.
+  // The owner said yes to marking this bottle's ingredient in or out in Bar Assistant: the countdown emptied it, or the change didn't get through before.
   app.post('/bottles/:id/stock', async c => {
     const b = await ownBottle(c);
     if (b instanceof Response) return b;
@@ -108,10 +116,9 @@ export function registerBottleRoutes(app: Hono<AppEnv>) {
     if (typeof inStock !== 'boolean') return fail(c, 400, 'bad_request', 'in_stock must be true or false');
     if (b.ingredient_id === null) return fail(c, 409, 'not_linked', 'Link the bottle to a Bar Assistant ingredient first');
     try {
-      await setInStock(c.env, b.ingredient_id, inStock);
+      await seeThrough(c, markStock(c.env, b.ingredient_id, inStock, 'owner'));
     } catch (err) {
-      if (err instanceof ShelfWriteError) return fail(c, err.code === 'ba_forbidden' ? 502 : 503, err.code, err.message);
-      throw err;
+      return writeError(c, err);
     }
     return view(c, b.id);
   });
