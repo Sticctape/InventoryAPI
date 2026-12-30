@@ -112,6 +112,12 @@ const isQty = (v: unknown): v is number => Number.isInteger(v) && (v as number) 
 const isSection = (v: unknown): v is Section => SECTIONS.includes(v as Section);
 const itemKey = (label: string) => plain(label) || label.toLowerCase();
 const view = async (c: C, extra: object = {}, status: 200 | 201 = 200) => ok(c, { ...await listView(c.env), ...extra }, status);
+const FOLLOW_MS = 2500;
+/** Bar Assistant follows, but the list has to work in a store with the homelab out of reach: it gets a moment, and the rest of the time after the answer. */
+async function soon(c: C, follow: Promise<void>) {
+  defer(c, follow);
+  await Promise.race([follow, new Promise(done => { setTimeout(done, FOLLOW_MS); })]);
+}
 const gone = (c: C) => fail(c, 404, 'gone', 'That is no longer on the list');
 
 /** The line in the address, with its stored row if it has one. */
@@ -202,8 +208,7 @@ export function registerShoppingRoutes(app: Hono<AppEnv>) {
       if (found instanceof Response) return found;
       try {
         await buy(c.env, op, found, body.qty ?? found.line.qty);
-        // After the answer: the list has to work in a store with Bar Assistant out of reach.
-        defer(c, followBottles(c.env, found.line.ingredient_id, 'shopping', true));
+        await soon(c, followBottles(c.env, found.line.ingredient_id, 'shopping', true));
         return view(c);
       } catch (err) {
         if (await boughtRow(c.env, op)) return view(c); // the same tap got in twice at once: it counted
@@ -222,7 +227,7 @@ export function registerShoppingRoutes(app: Hono<AppEnv>) {
     const ingredient = row.item ? (JSON.parse(row.item) as ItemRow).ingredient_id : null;
     const of = row.bottle_id ? (await getBottle(c.env, row.bottle_id))?.ingredient_id ?? null : null;
     if (!await undo(c.env, row)) return fail(c, 409, 'edited', 'You filled that bottle in already. Delete it on the Bottles page instead.');
-    defer(c, followUndo(c.env, of ?? ingredient, row.bought_at));
+    await soon(c, followUndo(c.env, of ?? ingredient, row.bought_at));
     return view(c);
   });
 
