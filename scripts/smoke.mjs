@@ -156,7 +156,7 @@ if (firstSlug) {
   });
 }
 await check('A drink opens by its name, not by its number, so nobody can count through the library', async () => {
-  const item = (await call('/menu')).json?.categories?.flatMap(c => c.items).find(i => i.type === 'cocktail' && Number.isInteger(i.id));
+  const item = (await call('/menu')).json?.categories?.flatMap(c => c.items).find(i => i.type === 'cocktail' && /^\d+$/.test(i.id)); // text on a party or seasonal menu
   if (!item) return 'no drink on the menu to try it with';
   const r = await call(`/cocktails/${item.id}`);
   expect(r.status === 404, `/cocktails/${item.id} returned ${r.status} without a login`);
