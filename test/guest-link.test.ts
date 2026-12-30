@@ -113,6 +113,13 @@ describe('taking it back', () => {
     expect((await scan((await link()).code)).status).toBe(200);
   });
 
+  // Also what keeps the code from giving the password away: without the secret nobody can check a guess against a card.
+  it('and so does a new JWT_SECRET', async () => {
+    const { code } = await link();
+    night.env.JWT_SECRET = 'another-secret-another-secret-another';
+    expect(await scan(code)).toMatchObject(refused);
+  });
+
   it('without a guest password there is no code', async () => {
     const { code } = await link();
     delete night.env.CUSTOMER_PASSWORD;

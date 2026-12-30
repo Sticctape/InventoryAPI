@@ -86,8 +86,9 @@ the phone in as a guest (`src/guest-link.ts`). It can only ever make somebody a 
 - **A new `CUSTOMER_PASSWORD` or `JWT_SECRET` also ends every code** that was printed. Print new cards then.
 - Someone who is signed in stays signed in, whatever happens to the code. Bump `CUSTOMER_TOKEN_VERSION` to sign guests out.
   That alone does not stop the code: whoever still has a card scans it and is back in.
-- Anyone with a photo of a card can sign in as a guest from anywhere, like with the password printed on it. They can
-  read the menu, open a tab and order while the bar is open. If that happens, make a new code.
+- Anyone with a photo of a card can sign in as a guest from anywhere. They can read the menu, open a tab and order while the
+  bar is open. Ban the tab first. A new code only stops new scans: it signs nobody out, and a password that is printed on the
+  card still works. To shut somebody out for good, set a new `CUSTOMER_PASSWORD` and bump `CUSTOMER_TOKEN_VERSION`.
 - It is on unless it was switched off. The two settings are the rows `guest_link` and `guest_link_batch` in the table `settings`
   (migration 0018).
 
@@ -507,7 +508,8 @@ dashboard (Workers & Pages, `streeter-api`, Settings, Variables and Secrets), bu
   served yet. Sign in before the party and stay signed in, or use mobile data: whoever is signed in keeps working.
 - In a flood of orders the queue itself fills up. Pause ordering or ban the tabs. The last resort is a new
   `CUSTOMER_PASSWORD` plus a bumped `CUSTOMER_TOKEN_VERSION`, which signs every guest out. The new password also ends the
-  codes on the QR cards, so a card doesn't let anybody back in.
+  codes on the QR cards, so a card doesn't let anybody back in. A phone that still says "Guest" afterwards doesn't know yet:
+  tap Sign out on it, then scan a new card.
 - A busy night slows the phone down too, with nobody misbehaving: after 165 alerts in 24 hours it gets one per 4.5
   minutes, after 215 one an hour, each naming everyone who is waiting. At 36 rounds an hour that starts after about 4
   and a half hours, and it carries over to the next evening until 24 hours have passed. Work from the queue page then.
