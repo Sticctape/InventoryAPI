@@ -19,6 +19,10 @@ with [their own changelog](https://github.com/Sticctape/sticctape.github.io/blob
 
 - **A kiosk tablet can have a PIN that opens the bar queue on it.** Four digits in place of the staff password, on that one tablet and nowhere else. Wrong tries make it wait, and 20 in a row switch the PIN off until somebody types the staff password. A tablet with a PIN stays set up until it is switched off or hasn't been used for 90 days, instead of 18 hours. Switching it off ends the queue it opened at once. ([#41](https://github.com/Sticctape/InventoryAPI/pull/41)) Site half: [48](https://github.com/Sticctape/sticctape.github.io/pull/48). Comes with D1 migration 0020, which has to be in place before the Worker.
 
+### Changed
+
+- **The library is for people who sign in.** Without a login `GET /cocktails` answers with four drinks, drawn at random once a day, and says how many there are in all. Search, filters and pages do nothing there. Any login has the whole library, the guest password is enough. Tonight's menu, the drink of the week and links to one drink stay open to everybody. A login that has ended gets a 401 on this route now. ([#PRNUM](https://github.com/Sticctape/InventoryAPI/pull/PRNUM)) Site half: [SITENUM](https://github.com/Sticctape/sticctape.github.io/pull/SITENUM). Nothing to set up: no migration, no secret.
+
 ## 2026-12-30
 
 ### Added

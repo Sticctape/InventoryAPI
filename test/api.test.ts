@@ -66,6 +66,7 @@ describe('auth', () => {
     expect(await cc('GET', '/menu')).toBe('public, max-age=15');
     expect(await cc('HEAD', '/menu')).toBe('public, max-age=15');
     expect(await cc('GET', '/cocktails')).toBe('public, max-age=300');
+    expect(await cc('GET', '/cocktails', undefined, token)).toBe('private, max-age=300');
     const preflight = await call('OPTIONS', '/me', undefined, undefined, { 'Access-Control-Request-Method': 'GET' });
     expect([preflight.status, preflight.headers.get('Cache-Control'), preflight.headers.get('Access-Control-Max-Age')]).toEqual([204, null, '600']);
   });
@@ -119,7 +120,8 @@ describe('Bar Assistant reads', () => {
     expect(menu.categories[0].items[0].cocktail.instructions).toBeUndefined();
     expect(menu.categories).toHaveLength(1);
     expect(menu.categories[0].items.map((i: any) => i.name)).toEqual(['Final Ward']);
-    const list = await (await call('GET', '/cocktails?q=ward&sort=name&tag=1;drop&evil=1')).json() as any;
+    const { token } = await login('cus');
+    const list = await (await call('GET', '/cocktails?q=ward&sort=name&tag=1;drop&evil=1', undefined, token)).json() as any;
     expect(list.data).toHaveLength(1);
     expect(list.data[0].tags).toEqual(['sour', 'herbal']);
     const asked = ba.calls.filter(u => u.includes('filter%5Bname%5D=ward'));
