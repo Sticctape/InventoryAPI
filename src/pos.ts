@@ -172,12 +172,15 @@ export const offMenuOn = (env: Env): Promise<boolean> =>
   env.DB.prepare("SELECT value FROM settings WHERE key = 'off_menu'").first<{ value: string }>()
     .then(r => r?.value === 'on', err => { console.error('Reading the off-menu switch failed', err); return false; });
 
-export async function setOffMenu(env: Env, on: boolean) {
+/** One of the switches that stay as they are from one night to the next. */
+export async function saveSetting(env: Env, key: string, value: string) {
   await env.DB.prepare(
-    `INSERT INTO settings (key, value, updated_at) VALUES ('off_menu', ?, ?)
+    `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?)
      ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-  ).bind(on ? 'on' : 'off', isoNow()).run();
+  ).bind(key, value, isoNow()).run();
 }
+
+export const setOffMenu = (env: Env, on: boolean) => saveSetting(env, 'off_menu', on ? 'on' : 'off');
 
 export async function barState(env: Env, night?: NightRow | null): Promise<BarState> {
   const n = night === undefined ? await currentNight(env) : night;

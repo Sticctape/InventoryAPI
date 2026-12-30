@@ -27,7 +27,7 @@ streeter.cc site, friends' phones, bar queue screen
 | Role | How | Can |
 | --- | --- | --- |
 | public | no login | menu, cocktail names, photos, tags, ingredient names |
-| `customer` | `CUSTOMER_PASSWORD` (party QR) | the above + order; 8 h sessions |
+| `customer` | `CUSTOMER_PASSWORD`, or scanning a QR code (see "Guest sign-in code") | the above + order; 8 h sessions |
 | `friend` | `FRIEND_PASSWORD` | full specs + order; 7 day sessions |
 | `staff` / `owner` | `STAFF_PASSWORD` / `OWNER_PASSWORD` | specs, open/close the bar, run the queue; 24 h sessions |
 | kiosk | a key that staff make on a tablet | the public view + send rounds, nothing else; see "Kiosk" |
@@ -39,6 +39,9 @@ Bump `<ROLE>_TOKEN_VERSION` to sign out everyone with that role.
 | Method | Path | Who | Notes |
 | --- | --- | --- | --- |
 | POST | `/login` | anyone | `{ password }` → `{ role, token }`; 60/min/IP |
+| POST | `/login/link` | anyone | `{ code }` from a scanned QR code → `{ role: "customer", token }`; 403 `link_off`; 60/min/IP, counted apart from `/login` |
+| GET | `/guest-link` | staff, owner | `{ on, code }`, `code` is null while it is off; see "Guest sign-in code" |
+| POST | `/guest-link` | owner | `{ on }` and/or `{ renew: true }` → same as GET |
 | GET | `/me` | anyone | current role |
 | GET | `/bar` | public | `name`, `subtitle`, `description`, `open` |
 | GET | `/menu` | public | tonight's menu: the party or season that is on (see "Seasonal and party menus"), else BA's; each cocktail filtered by role |
@@ -61,12 +64,34 @@ binds the subscription to that tab (it then outlives the login, 30 days). The st
 (`/bar/open`, `/bar/close`, `/queue`, `/queue/ticket`) answer 401 when not signed in and 403 when signed in without a
 staff role (so the site does not treat a guest's login as dead).
 
-Rate limits are sized for a house party where every guest shares one home IP: per IP `LOGIN_LIMITER` 60/min,
+Rate limits are sized for a house party where every guest shares one home IP: per IP `LOGIN_LIMITER` 60/min (typed
+passwords and scanned codes each have their own 60),
 `TAB_LIMITER` 30/min, `ORDER_IP_LIMITER` 60/min (it only holds back guests the bar has not served yet, see "Abuse
 limits"), `PIN_LIMITER` 20/min (also per tab for PIN changes); per tab `ORDER_LIMITER` 6/min (also per login for PIN
 recovery). The creator has its own, see "Cocktail creator". PINs are PBKDF2-SHA256, 20k iterations, stored as
 `pbkdf2$<iterations>$<hex>` (a bare hex hash is read as the earlier 100k format); the wrong-PIN locks (see "Abuse
 limits") are what protects a 4-digit PIN.
+
+## Guest sign-in code
+
+Guests don't have to type the guest password: the QR codes the site makes carry a code of their own, and scanning one signs
+the phone in as a guest (`src/guest-link.ts`). It can only ever make somebody a `customer`, and the password still works.
+
+- **The link** is `https://streeter.cc/menu/?signin#g=<code>`. What comes after the `#` stays in the browser, so the code is not
+  in a request address, a log or a referrer. The site takes it out of the address bar and sends it to `POST /login/link`.
+- **The code** is worked out from `CUSTOMER_PASSWORD`, `JWT_SECRET` and a batch number (24 hex characters, 96 bits). The
+  password can't be read back out of it, and it is not stored anywhere, so there is nothing to find in a database backup.
+- **The owner** can switch it off and on again on the site's print page, and the same cards work again afterwards. **Make a new
+  code** changes the batch number, and cards printed before that never sign anybody in again.
+- **A new `CUSTOMER_PASSWORD` or `JWT_SECRET` also ends every code** that was printed. Print new cards then.
+- Someone who is signed in stays signed in when the code changes. Only a new `JWT_SECRET` signs everyone out, the bar too. Bump
+  `CUSTOMER_TOKEN_VERSION` to sign guests out.
+  That alone does not stop the code: whoever still has a card scans it and is back in.
+- Anyone with a photo of a card can sign in as a guest from anywhere. They can read the menu, open a tab and order while the
+  bar is open. Ban the tab first. A new code only stops new scans: it signs nobody out, and a password that is printed on the
+  card still works. To shut somebody out for good, set a new `CUSTOMER_PASSWORD` and bump `CUSTOMER_TOKEN_VERSION`.
+- It is on unless it was switched off. The two settings are the rows `guest_link` and `guest_link_batch` in the table `settings`
+  (migration 0018).
 
 ## POS v2 (tabs, rounds, custom requests)
 
@@ -479,11 +504,13 @@ dashboard (Workers & Pages, `streeter-api`, Settings, Variables and Secrets), bu
 - Once someone has used up the creator's pool, a guest who has not had a drink yet has to wait for their first one to be
   marked Ready, for up to a day. Banning the tabs that did it frees the day's places. So does
   `npx wrangler d1 execute streeter-api --remote --command "DELETE FROM creator_uses"`. Ordering is not affected.
-- Someone with a script can still block signing in (60 a minute per IP), starting a tab (30) and PIN recovery (20) for
+- Someone with a script can still block signing in (60 a minute per IP, for typed passwords and for scanned codes), starting a tab (30) and PIN recovery (20) for
   everyone on the house Wi-Fi while it runs, the bartender included, and sending rounds (60) for guests the bar has not
   served yet. Sign in before the party and stay signed in, or use mobile data: whoever is signed in keeps working.
 - In a flood of orders the queue itself fills up. Pause ordering or ban the tabs. The last resort is a new
-  `CUSTOMER_PASSWORD` plus a bumped `CUSTOMER_TOKEN_VERSION`, which signs every guest out.
+  `CUSTOMER_PASSWORD` plus a bumped `CUSTOMER_TOKEN_VERSION`, which signs every guest out. The new password also ends the
+  codes on the QR cards, so a card doesn't let anybody back in. A phone that still says "Guest" afterwards doesn't know yet:
+  tap Sign out on it, then scan a new card.
 - A busy night slows the phone down too, with nobody misbehaving: after 165 alerts in 24 hours it gets one per 4.5
   minutes, after 215 one an hour, each naming everyone who is waiting. At 36 rounds an hour that starts after about 4
   and a half hours, and it carries over to the next evening until 24 hours have passed. Work from the queue page then.
@@ -781,7 +808,7 @@ Deploy: apply migration 0014 (it only adds a table) before `npm run deploy`, the
 5. In Bar Assistant (Settings > Personal access tokens), create a token with only `cocktails.read`,
    `ingredients.read`, `bars.read` and `menu.read`. Then set secrets:
    ```bash
-   npx wrangler secret put JWT_SECRET               # long random value; changing it signs everyone out
+   npx wrangler secret put JWT_SECRET               # long random value; changing it signs everyone out and ends the printed QR codes
    npx wrangler secret put OWNER_PASSWORD
    npx wrangler secret put STAFF_PASSWORD
    npx wrangler secret put FRIEND_PASSWORD
@@ -864,7 +891,7 @@ a phone alert are not (they are in the queue). With `CUSTOMER_PASSWORD` set, `sc
 `scripts/smoke.mjs` checks the live API and prints each check as it runs (Node.js 22+, no install needed):
 
 ```bash
-node scripts/smoke.mjs                                    # public: bar, menu, list, detail, photos, no spec leaks, shelf and owner-only routes closed, bad password, CORS
+node scripts/smoke.mjs                                    # public: bar, menu, list, detail, photos, no spec leaks, shelf and owner-only routes closed, bad password, made-up QR code, CORS
 STAFF_PASSWORD=... FRIEND_PASSWORD=... node scripts/smoke.mjs   # + friend sees specs, staff queue, live WebSocket, the shelf and the lock on its photos
 CUSTOMER_PASSWORD=... node scripts/smoke.mjs              # + guest login, the shelf and the lock on its photos, and that migration 0016 is there
 ```

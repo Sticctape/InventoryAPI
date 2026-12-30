@@ -81,7 +81,7 @@ export function extractToken(req: Request): string | null {
 }
 
 // Constant-time comparison via HMAC digests.
-async function passwordMatches(given: unknown, expected: string | undefined, env: Env): Promise<boolean> {
+export async function sameSecret(given: unknown, expected: string | undefined, env: Env): Promise<boolean> {
   if (!expected || typeof given !== 'string' || !given) return false;
   const k = await key(env.JWT_SECRET, 'sign');
   const [a, b] = await Promise.all([
@@ -104,7 +104,7 @@ export async function roleForPassword(password: unknown, env: Env): Promise<Role
   ];
   let matched: Role | null = null;
   for (const [role, pw] of candidates) {
-    if ((await passwordMatches(password, pw, env)) && !matched) matched = role;
+    if ((await sameSecret(password, pw, env)) && !matched) matched = role;
   }
   return matched;
 }

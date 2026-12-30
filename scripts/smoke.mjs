@@ -230,6 +230,13 @@ await check('Bad password is refused', async () => {
   expect(r.status === 401, `status ${r.status}`);
   return '401';
 });
+await check('Guest sign-in code: a made-up one is refused, the real one is staff only', async () => {
+  const wrong = await call('/login/link', { method: 'POST', body: { code: 'not-the-code' } });
+  expect(wrong.status === 403 && !wrong.json?.token, `a made-up code returned ${wrong.status}`);
+  const read = await call('/guest-link');
+  expect(read.status === 401, `the code returned ${read.status} without a login`);
+  return '403, 401';
+});
 await check('Foreign Origin is refused', async () => {
   const res = await fetch(`${BASE}/bar`, { headers: { Origin: 'https://evil.example' } });
   expect(res.status === 403, `status ${res.status}`);
