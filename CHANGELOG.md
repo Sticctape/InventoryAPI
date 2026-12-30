@@ -15,6 +15,10 @@ with [their own changelog](https://github.com/Sticctape/sticctape.github.io/blob
 
 ## [Unreleased]
 
+Empty. Everything merged so far is live.
+
+## 2026-12-30
+
 ### Added
 
 - **Stock, linked to Bar Assistant both ways.** Staff and the owner mark any ingredient in or out, and Bar Assistant has it at once. The owner adds new ones, with a photo, and they are created in Bar Assistant too. What is changed in Bar Assistant shows up here within about 5 minutes. (PRNUM) Site half: SITENUM. Comes with D1 migration 0019, which has to be in place before the Worker, and the secret `BA_SHELF_TOKEN`. Without the secret everything stays read-only.
