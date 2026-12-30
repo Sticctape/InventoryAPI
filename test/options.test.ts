@@ -167,6 +167,14 @@ describe('GET /menu', () => {
     bottle(41, 750);
     expect((await offered()).swaps).toEqual(['Vida Del Maguey Mezcal', 'Citadelle Gin']);
   });
+  it('knows at once what was marked on the stock screen', async () => {
+    const change = (inStock: number) => raw().prepare("INSERT OR REPLACE INTO stock_changes (ingredient_id, in_stock, source, at) VALUES (3, ?, 'staff', ?)").run(inStock, new Date().toISOString());
+    expect((await offered()).swaps).toContain('Citadelle Gin');
+    change(0);
+    expect((await offered()).swaps).not.toContain('Citadelle Gin');
+    change(1);
+    expect((await offered()).swaps).toContain('Citadelle Gin');
+  });
   it('still answers when the options cannot be worked out', async () => {
     raw().exec('DROP TABLE options_off');
     const r = await api('GET', '/menu', undefined, null);

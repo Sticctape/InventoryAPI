@@ -5,6 +5,7 @@ import { patient } from './ba';
 import type { AppEnv, Env } from './env';
 import { defer } from './http';
 import { buildShelf, finished, usedUp, type Shelved } from './options';
+import { changesSince } from './stock-changes';
 import { cocktailPages, ingredientPages } from './unlocks';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -81,12 +82,13 @@ async function saved(env: Env): Promise<Saved | null> {
 }
 
 async function read(env: Env): Promise<Saved> {
+  const at = Date.now(); // a change made while this reads must count as newer
   // Straight from Bar Assistant or not at all, because an older page would replace a newer list. One time limit for all pages.
   const opts = { edge: false, copy: false, signal: patient() } as const;
   const [cocktails, ingredients] = await Promise.all([cocktailPages(env, opts), ingredientPages(env, opts)]);
   // An empty library is a fault, not news: keep the last copy.
   if (!cocktails.length || !ingredients.length) throw new Error('Bar Assistant sent an empty library');
-  const list = { at: Date.now(), drinks: coveredDrinks(cocktails, ingredients), categories: categoriesOf(ingredients), shelf: buildShelf(ingredients) };
+  const list = { at, drinks: coveredDrinks(cocktails, ingredients), categories: categoriesOf(ingredients), shelf: buildShelf(ingredients) };
   await env.CACHE.put(KEY, JSON.stringify(list), { expirationTtl: KEEP_S }).catch(err => console.error('Saving what we can make failed', err));
   return list;
 }
@@ -96,11 +98,13 @@ async function covered(c: Context<AppEnv>): Promise<Saved> {
   const copy = await saved(c.env);
   if (!copy) return read(c.env);
   const age = Date.now() - copy.at;
-  if (age < FRESH_MS || Date.now() < askAgainAt) return copy;
+  // What was marked in on the site makes drinks possible that this copy doesn't know: worth a short wait too.
+  const more = [...(await changesSince(c.env, copy.at)).values()].some(Boolean);
+  if ((age < FRESH_MS && !more) || Date.now() < askAgainAt) return copy;
   askAgainAt = Date.now() + ASK_AGAIN_MS;
   const reading = read(c.env);
   defer(c, reading);
-  if (age < QUIET_MS) return copy;
+  if (age < QUIET_MS && !more) return copy;
   const tooSlow = new Promise<null>(done => { setTimeout(done, CAN_MAKE_TIMING.waitMs, null); });
   return await Promise.race([reading.catch(() => null), tooSlow]) ?? copy;
 }
@@ -115,6 +119,8 @@ export async function canMake(c: Context<AppEnv>): Promise<Map<string, Drink> | 
       const bottles = [...k.inStock, ...k.below.filter(id => counted.has(id))];
       if (!counted.has(k.id) && bottles.length && bottles.every(id => gone.has(id))) gone.add(k.id);
     }
+    // Marked out on the site after that list was read. General entries among them are marked by themselves (inventory.ts).
+    for (const [id, inStock] of await changesSince(c.env, list.at)) if (!inStock) gone.add(id);
     return new Map(list.drinks.filter(d => d.lines.every(ways => ways.some(w => !w.some(id => gone.has(id))))).map(d => [d.slug, d]));
   } catch (err) {
     console.error('Working out what we can make failed', err);

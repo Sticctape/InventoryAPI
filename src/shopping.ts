@@ -4,17 +4,19 @@
 // Low bottles are worked out on every read (bottles.ts, shortBy) and never stored, so nothing has to keep them in step.
 // Tables: shopping_items, shopping_bought and bottles.target (migration 0007).
 import type { Context, Hono } from 'hono';
+import { type Kind, guessKind as kindFrom } from './bottle-kind';
 import { photoPass } from './bottle-photos';
 import {
-  BRAND_MAX, KINDS, MAX_SPARES, MAX_TARGET, allBottles, bottleTitle, byShelf, guestBottle, onHand, shortBy, type BottleRow,
+  BRAND_MAX, MAX_SPARES, MAX_TARGET, allBottles, bottleTitle, byShelf, getBottle, guestBottle, onHand, shortBy, type BottleRow,
 } from './bottles';
 import { barToday } from './dates';
 import type { AppEnv, Env } from './env';
-import { jsonBody } from './http';
+import { defer, jsonBody } from './http';
+import { followBottles, followUndo } from './inventory';
 import { newId } from './nights';
 import { fail, needOwner, ok } from './pos-routes';
 import { cleanOptional, cleanText } from './text';
-import { plain } from './unlock-engine';
+import { type BottleType, plain } from './unlock-engine';
 import { bottleType } from './unlocks';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -56,18 +58,9 @@ export function guessSection(label: string): Section {
   return TYPE_SECTION[bottleType(label, [], 0)] ?? (FRESH.test(plain(label)) ? 'fresh' : 'mixers');
 }
 
-const KIND_WORDS: [RegExp, (typeof KINDS)[number]][] = [
-  [/\bbourbon\b/, 'bourbon'], [/\brye\b/, 'rye'], [/\bscotch\b/, 'scotch'], [/\bwhiske?y\b/, 'whiskey'], [/\bgins?\b/, 'gin'], [/\bvodka\b/, 'vodka'],
-  [/\brh?um\b/, 'rum'], [/\btequila\b/, 'tequila'], [/\bmezcal\b/, 'mezcal'], [/\b(brandy|cognac|armagnac|calvados|pisco)\b/, 'brandy'],
-];
+const SECTION_TYPE: Partial<Record<Section, BottleType>> = { liqueurs: 'liqueur', wine: 'wine', bitters: 'bitters' };
 /** Which shelf a bottle we only know by name stands on. */
-export function guessKind(label: string, section: Section): (typeof KINDS)[number] {
-  const name = plain(label);
-  if (section === 'bitters') return 'bitters';
-  if (section === 'liqueurs') return /\b(amar[oi]|aperitivo|aperol|campari|fernet|cynar|montenegro)\b/.test(name) ? 'amaro' : 'liqueur';
-  if (section === 'wine') return /\b(vermouth|sherry|port|porto|madeira|marsala|lillet|quinquina)\b/.test(name) ? 'fortified' : 'other';
-  return KIND_WORDS.find(([re]) => re.test(name))?.[1] ?? 'other';
-}
+export const guessKind = (label: string, section: Section): Kind => kindFrom(label, SECTION_TYPE[section] ?? 'spirit');
 
 // ---- The list --------------------------------------------------------------------
 
@@ -209,6 +202,8 @@ export function registerShoppingRoutes(app: Hono<AppEnv>) {
       if (found instanceof Response) return found;
       try {
         await buy(c.env, op, found, body.qty ?? found.line.qty);
+        // After the answer: the list has to work in a store with Bar Assistant out of reach.
+        defer(c, followBottles(c.env, found.line.ingredient_id, 'shopping', true));
         return view(c);
       } catch (err) {
         if (await boughtRow(c.env, op)) return view(c); // the same tap got in twice at once: it counted
@@ -224,7 +219,10 @@ export function registerShoppingRoutes(app: Hono<AppEnv>) {
     if (r instanceof Response) return r;
     const row = await boughtRow(c.env, c.req.param('id'));
     if (!row) return view(c); // already undone
+    const ingredient = row.item ? (JSON.parse(row.item) as ItemRow).ingredient_id : null;
+    const of = row.bottle_id ? (await getBottle(c.env, row.bottle_id))?.ingredient_id ?? null : null;
     if (!await undo(c.env, row)) return fail(c, 409, 'edited', 'You filled that bottle in already. Delete it on the Bottles page instead.');
+    defer(c, followUndo(c.env, of ?? ingredient, row.bought_at));
     return view(c);
   });
 

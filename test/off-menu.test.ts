@@ -232,6 +232,28 @@ describe('a finished bottle', () => {
   });
 });
 
+describe('marked on the stock screen', () => {
+  const change = (id: number, inStock: number) => raw().prepare("INSERT OR REPLACE INTO stock_changes (ingredient_id, in_stock, source, at) VALUES (?, ?, 'owner', ?)").run(id, inStock, new Date(Date.now() + 5).toISOString());
+  it('counts before the list is read again', async () => {
+    expect((await order('overholt-only')).status).toBe(201);
+    change(3, 0);
+    expect((await order('overholt-only')).body.code).toBe('unavailable');
+    expect((await order('any-rye')).status).toBe(201);
+    change(2, 0); // the general entry stays: whoever marks the last one out says so about that one too
+    expect((await order('any-rye')).body.code).toBe('unavailable');
+  });
+  it('brings back what needs it at the next look', async () => {
+    shelf = shelf.map(i => (i.id === 3 ? { ...i, in_bar_shelf: false } : i));
+    bar = LIBRARY.map(c => (c.slug === 'overholt-only' ? { ...c, in_bar_shelf: false } : c));
+    expect(await inStock()).not.toContain('overholt-only');
+    shelf = [...INGREDIENTS];
+    bar = [...LIBRARY];
+    change(3, 1);
+    forgetAsked();
+    expect(await inStock()).toContain('overholt-only');
+  });
+});
+
 describe('the switch', () => {
   it('starts on, tells every screen, and stays as it is from night to night', async () => {
     expect((await api('GET', '/bar', undefined, null)).body.off_menu).toBe(true);

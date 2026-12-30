@@ -6,15 +6,13 @@ import { handleBottlePhoto, photoPass } from '../src/bottle-photos';
 import { parseBottleInput } from '../src/bottles';
 import type { Env } from '../src/env';
 import { warmPhotos } from '../src/photos';
-import { JPEG, SPEC_COCKTAIL, WEBP, makeEnv, makeR2 } from './helpers';
+import { fakeStock } from './ba-stock';
+import { JPEG, WEBP, makeEnv, makeR2 } from './helpers';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 let env: Env;
 let r2: ReturnType<typeof makeR2>;
-let stock: Map<number, { name: string; in: boolean }>; // Bar Assistant's ingredients
-let down: boolean;
-let refuse: number | null;  // status Bar Assistant answers writes with
-let writes: { path: string; token: string | null; body: any }[];
+let ba: ReturnType<typeof fakeStock>;
 let pending: Promise<unknown>[];
 let owner: string;
 
@@ -48,31 +46,9 @@ beforeEach(async () => {
   vi.useFakeTimers({ toFake: ['Date'] });
   r2 = makeR2();
   env = makeEnv({ PHOTOS: r2 as unknown as R2Bucket, BA_SHELF_TOKEN: 'shelf-token', BA_UI_URL: 'https://ba-ui.test' });
-  stock = new Map([[7, { name: 'Rye whiskey', in: true }], [8, { name: 'Green Chartreuse', in: false }], [9, { name: 'Campari', in: true }]]);
-  down = false;
-  refuse = null;
-  writes = [];
+  ba = fakeStock([[7, { name: 'Rye whiskey', in: true }], [8, { name: 'Green Chartreuse', in: false }], [9, { name: 'Lime juice', in: true }]]);
   pending = [];
-  vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
-    const url = new URL(String(input));
-    if (down) throw new TypeError('offline');
-    const h = new Headers(init?.headers);
-    expect(h.get('Bar-Assistant-Bar-Id')).toBe('1');
-    if (init?.method === 'POST') {
-      const body = JSON.parse(String(init.body));
-      writes.push({ path: url.pathname, token: h.get('Authorization'), body });
-      if (refuse) return new Response('{}', { status: refuse });
-      for (const id of body.ingredients) stock.get(id)!.in = url.pathname.endsWith('batch-store');
-      return new Response(null, { status: 204 });
-    }
-    expect(h.get('Authorization')).toBe('Bearer ba-token');
-    if (url.pathname === '/api/cocktails') return Response.json({ data: [{ ...SPEC_COCKTAIL, images: [] }], meta: { last_page: 1 } });
-    expect(url.pathname).toBe('/api/ingredients');
-    // Two per page, so reading every page is part of every test.
-    const all = [...stock].filter(([, i]) => !url.searchParams.has('filter[bar_shelf]') || i.in).map(([id, i]) => ({ id, slug: `${id}`, name: i.name }));
-    const page = Number(url.searchParams.get('page'));
-    return Response.json({ data: all.slice((page - 1) * 2, page * 2), meta: { last_page: Math.max(1, Math.ceil(all.length / 2)) } });
-  });
+  vi.stubGlobal('fetch', ba.fetch);
   owner = await login('own');
   return () => { vi.useRealTimers(); vi.unstubAllGlobals(); };
 });
@@ -115,7 +91,7 @@ describe('who sees what', () => {
       }
     }
     expect(row(b.id).level_ml).toBe(750);
-    expect(writes).toEqual([]);
+    expect(ba.writes).toEqual([]);
   });
 
   it('takes finished and unlisted bottles off the shelf, but not uncounted ones', async () => {
@@ -130,7 +106,7 @@ describe('who sees what', () => {
 
   it('works for guests and the owner while Bar Assistant is down', async () => {
     const b = await make();
-    down = true;
+    ba.down = true;
     later();
     expect((await api('GET', '/shelf', undefined, await login('cus'))).body.bottles).toHaveLength(1);
     const r = await api('GET', '/bottles');
@@ -168,48 +144,61 @@ describe('levels', () => {
 });
 
 describe('Bar Assistant stock', () => {
-  it('offers to mark an ingredient out when its last bottle is finished, and changes nothing until asked', async () => {
+  it('follows a count: out with the last bottle, back in with the next', async () => {
     const a = await make({ brand: 'A' });
     const b = await make({ brand: 'B' });
-    expect((await level(a.id, 0)).body.bottle.offer).toBeNull(); // B still has some
-    expect((await level(b.id, 0)).body.bottle.offer).toBe('out');
-    expect(writes).toEqual([]);
-    const r = await api('POST', `/bottles/${b.id}/stock`, { in_stock: false });
-    expect(r.body.bottle).toMatchObject({ offer: null, ingredient: { in_stock: false } });
-    expect(writes).toEqual([{ path: '/api/bars/1/inventory/ingredients/batch-delete', token: 'Bearer shelf-token', body: { ingredients: [7] } }]);
+    await level(a.id, 0);
+    expect(ba.writes, 'B still has some').toEqual([]);
+    expect((await level(b.id, 0)).body.bottle).toMatchObject({ offer: null, ingredient: { in_stock: false } });
+    expect(ba.writes).toEqual([{ path: '/api/bars/1/inventory/ingredients/batch-delete', token: 'Bearer shelf-token', body: { ingredients: [7] } }]);
     later();
     expect((await api('GET', '/bottles')).body.bottles[0].ingredient.in_stock).toBe(false);
+    expect((await level(a.id, 3)).body.bottle).toMatchObject({ level_ml: 563, offer: null, ingredient: { in_stock: true } });
+    expect(ba.writes.map(w => w.path.split('/').pop())).toEqual(['batch-delete', 'batch-store']);
+    await level(a.id, 2);
+    expect(ba.writes, 'nothing to say twice').toHaveLength(2);
   });
 
-  it('does not offer it while another bottle is uncounted or a spare is left', async () => {
+  it('is not marked out while another bottle is uncounted or a spare is left', async () => {
     const a = await make({ brand: 'A' });
     const other = await make({ brand: 'B', level: null });
-    expect((await level(a.id, 0)).body.bottle.offer).toBeNull();
+    await level(a.id, 0);
     await api('DELETE', `/bottles/${other.id}`);
     await api('PATCH', `/bottles/${a.id}`, { version: 1, spares: 1 });
-    expect((await level(a.id, 0)).body.bottle.offer).toBeNull();
+    await level(a.id, 0);
+    expect(ba.writes).toEqual([]);
   });
 
-  it('offers to mark an ingredient in again, but not on the word of an uncounted bottle', async () => {
+  it('is marked in for a counted bottle, not on the word of an uncounted one', async () => {
     const b = await make({ ingredient_id: 8, level: null });
-    expect(b.offer).toBeNull();
-    expect((await level(b.id, 2)).body.bottle.offer).toBe('in');
-    expect((await api('POST', `/bottles/${b.id}/stock`, { in_stock: true })).body.bottle.offer).toBeNull();
-    expect(writes[0]!.path).toBe('/api/bars/1/inventory/ingredients/batch-store');
+    expect([b.offer, ba.writes]).toEqual([null, []]);
+    await api('PATCH', `/bottles/${b.id}`, { version: 1, notes: 'A note says nothing about the stock' });
+    expect(ba.writes).toEqual([]);
+    expect((await level(b.id, 2)).body.bottle).toMatchObject({ offer: null, ingredient: { in_stock: true } });
+    expect(ba.writes[0]!.path).toBe('/api/bars/1/inventory/ingredients/batch-store');
+  });
+
+  it('asks when the change could not be made: the count is saved, and the question stays', async () => {
+    const b = await make();
+    ba.refuse = 500;
+    const r = await level(b.id, 0);
+    expect([r.status, r.body.bottle.level_ml, r.body.bottle.offer]).toEqual([200, 0, 'out']);
+    ba.refuse = null;
+    expect((await api('POST', `/bottles/${b.id}/stock`, { in_stock: false })).body.bottle).toMatchObject({ offer: null, ingredient: { in_stock: false } });
   });
 
   it('says so when it may not or could not change stock', async () => {
     const b = await make();
     const mark = () => api('POST', `/bottles/${b.id}/stock`, { in_stock: false });
-    refuse = 403;
+    ba.refuse = 403;
     expect((await mark()).body.code).toBe('ba_forbidden');
-    refuse = 500;
+    ba.refuse = 500;
     expect((await mark()).body.code).toBe('ba_unavailable');
-    down = true;
+    ba.down = true;
     expect((await mark()).body.code).toBe('ba_unavailable');
     env.BA_SHELF_TOKEN = undefined;
     expect((await mark()).body.code).toBe('not_configured');
-    down = false;
+    ba.down = false;
     expect((await api('GET', '/bottles')).body).toMatchObject({ can_mark: false, ba_url: 'https://ba-ui.test', bottles: [{ ingredient: { in_stock: true } }] });
     const loose = await make({ ingredient_id: null });
     expect((await api('POST', `/bottles/${loose.id}/stock`, { in_stock: false })).body.code).toBe('not_linked');
@@ -217,7 +206,7 @@ describe('Bar Assistant stock', () => {
 
   it('flags a link whose ingredient was deleted, and still saves the bottle', async () => {
     const b = await make();
-    stock.delete(7);
+    ba.all.delete(7);
     later();
     const r = await api('PATCH', `/bottles/${b.id}`, { version: 1, ingredient_id: 7, notes: 'still here' });
     expect(r.body.bottle.ingredient).toEqual({ id: 7, name: 'Rye whiskey', in_stock: null, missing: true });

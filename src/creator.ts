@@ -34,7 +34,7 @@ export async function shelfList(env: Env): Promise<string[]> {
   if (cached) return JSON.parse(cached) as string[];
   const names = new Set<string>();
   for (let page = 1; page <= 10; page++) {
-    const r = await baGet<any>(env, `/ingredients?filter[bar_shelf]=true&per_page=100&page=${page}`);
+    const r = await baGet<any>(env, `/ingredients?filter[bar_shelf]=true&per_page=100&page=${page}`, { edge: false }); // an edge copy may be from before a change
     for (const i of r.data ?? []) if (i?.name) names.add(String(i.name));
     if (!r.meta || page >= Number(r.meta.last_page ?? 1)) break;
   }
