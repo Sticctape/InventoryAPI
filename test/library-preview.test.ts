@@ -46,8 +46,14 @@ beforeEach(() => {
   vi.stubGlobal('fetch', async (input: string) => {
     if (down) throw new TypeError('offline');
     const url = new URL(input);
+    const one = /^\/api\/cocktails\/([\w-]+)$/.exec(url.pathname)?.[1];
+    if (one) { // by slug or number, like the real one: "0100" is number 100 there
+      const hit = bar.find(d => d.slug === one || d.id === Number(one));
+      return hit ? Response.json({ data: hit }) : new Response('{}', { status: 404 });
+    }
+    const ids = url.searchParams.get('filter[id]')?.split('|');
     const page = Number(url.searchParams.get('page') ?? 1), size = Number(url.searchParams.get('per_page') ?? 24);
-    const all = url.pathname === '/api/ingredients' ? [GIN] : url.pathname === '/api/cocktails' ? bar : null;
+    const all = url.pathname === '/api/ingredients' ? [GIN] : url.pathname === '/api/cocktails' ? bar.filter(d => !ids || ids.includes(String(d.id))) : null;
     if (!all) return new Response('{}', { status: 404 });
     return Response.json({ data: all.slice((page - 1) * size, page * size), meta: { current_page: page, last_page: Math.ceil(all.length / size), total: all.length } });
   });
@@ -113,6 +119,19 @@ describe('GET /cocktails without a login', () => {
       expect(slugs(r), pw).toHaveLength(24);
       expect(r.body.meta, pw).toEqual({ page: 2, last_page: 7, total: 150 });
     }
+  });
+});
+
+describe('GET /cocktails/:slug without a login', () => {
+  it('opens a shared link to any drink, but not by its number, so nobody can count through the library', async () => {
+    const shared = await get('/cocktails/drink-105');
+    expect([shared.status, shared.body.name]).toEqual([200, 'Drink 105']);
+    const missing = await get('/cocktails/drink-999');
+    for (const number of ['105', '0105', '00000000000105', '105.0', '1e2']) {
+      const r = await get(`/cocktails/${number}`);
+      expect([r.status, r.text], number).toEqual([404, missing.text]);
+    }
+    expect((await get('/cocktails/105', await login('cus'))).body.name, 'as before with a login').toBe('Drink 105');
   });
 });
 

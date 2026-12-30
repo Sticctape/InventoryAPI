@@ -46,7 +46,7 @@ Bump `<ROLE>_TOKEN_VERSION` to sign out everyone with that role.
 | GET | `/bar` | public | `name`, `subtitle`, `description`, `open` |
 | GET | `/menu` | public | tonight's menu: the party or season that is on (see "Seasonal and party menus"), else BA's; each cocktail filtered by role |
 | GET | `/cocktails` | any signed-in role; anyone else gets four drinks, see "The library without a sign-in" | `q`, `ingredient`, `tag`/`glass`/`method`/`collection` (numeric ids), `in_stock=true` (only what we can make right now, see "Off-menu drinks"), `sort`, `page`; 24 per page |
-| GET | `/cocktails/:slug` | public | filtered by role; spec roles also get `dilution_percentage` from the BA method (batch calculator), as on every route that returns cocktails |
+| GET | `/cocktails/:slug` | public, by slug only (Bar Assistant's number for a drink works with a login) | filtered by role; spec roles also get `dilution_percentage` from the BA method (batch calculator), as on every route that returns cocktails |
 | GET | `/featured` | public | the drink of the week, or null; see "Drink of the week" |
 | GET | `/song-art/:code` | whoever has the code (signed-in people get it) | cover of the song playing now; see "Now playing" |
 | POST | `/bar/open`, `/bar/close` | staff, owner | ordering only works while open |
@@ -187,7 +187,8 @@ counts the whole library (`src/library-preview.ts`). Search, filters, `sort` and
   would hand out the whole library to anyone who keeps reloading. Drinks we can make come first, then those with a photo.
 - A login that has ended gets 401 `login_required`, not the four, because they would look like the answer to a search. The site
   then drops that login and asks to sign in again.
-- `GET /cocktails/:slug` stays open for every drink, so a link that somebody shares works. So do `/menu` and `/featured`.
+- `GET /cocktails/:slug` stays open for every drink, so a link that somebody shares works. So do `/menu` and `/featured`. Bar Assistant
+  also finds a drink by its number. Without a login that is a 404, or counting up would list the library.
 
 ### Off-menu drinks
 

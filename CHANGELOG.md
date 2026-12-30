@@ -21,7 +21,7 @@ with [their own changelog](https://github.com/Sticctape/sticctape.github.io/blob
 
 ### Changed
 
-- **The library is for people who sign in.** Without a login `GET /cocktails` answers with four drinks, drawn at random once a day, and says how many there are in all. Search, filters and pages do nothing there. Any login has the whole library, the guest password is enough. Tonight's menu, the drink of the week and links to one drink stay open to everybody. A login that has ended gets a 401 on this route now. ([#43](https://github.com/Sticctape/InventoryAPI/pull/43)) Site half: [51](https://github.com/Sticctape/sticctape.github.io/pull/51). Nothing to set up: no migration, no secret.
+- **The library is for people who sign in.** Without a login `GET /cocktails` answers with four drinks, drawn at random once a day, and says how many there are in all. Search, filters and pages do nothing there. Any login has the whole library, the guest password is enough. Tonight's menu, the drink of the week and links to one drink stay open to everybody. A drink's number in Bar Assistant no longer opens it without a login, only its name in the address does. A login that has ended gets a 401 on this route now. ([#43](https://github.com/Sticctape/InventoryAPI/pull/43)) Site half: [51](https://github.com/Sticctape/sticctape.github.io/pull/51). Nothing to set up: no migration, no secret.
 
 ## 2026-12-30
 
