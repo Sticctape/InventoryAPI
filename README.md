@@ -84,7 +84,8 @@ the phone in as a guest (`src/guest-link.ts`). It can only ever make somebody a 
 - **The owner** can switch it off and on again on the site's print page, and the same cards work again afterwards. **Make a new
   code** changes the batch number, and cards printed before that never sign anybody in again.
 - **A new `CUSTOMER_PASSWORD` or `JWT_SECRET` also ends every code** that was printed. Print new cards then.
-- Someone who is signed in stays signed in, whatever happens to the code. Bump `CUSTOMER_TOKEN_VERSION` to sign guests out.
+- Someone who is signed in stays signed in when the code changes. Only a new `JWT_SECRET` signs everyone out, the bar too. Bump
+  `CUSTOMER_TOKEN_VERSION` to sign guests out.
   That alone does not stop the code: whoever still has a card scans it and is back in.
 - Anyone with a photo of a card can sign in as a guest from anywhere. They can read the menu, open a tab and order while the
   bar is open. Ban the tab first. A new code only stops new scans: it signs nobody out, and a password that is printed on the
