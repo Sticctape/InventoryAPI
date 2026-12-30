@@ -15,7 +15,16 @@ with [their own changelog](https://github.com/Sticctape/sticctape.github.io/blob
 
 ## [Unreleased]
 
-Empty. Everything merged so far is live.
+### Added
+
+- **Stock, linked to Bar Assistant both ways.** Staff and the owner mark any ingredient in or out, and Bar Assistant has it at once. The owner adds new ones, with a photo, and they are created in Bar Assistant too. What is changed in Bar Assistant shows up here within about 5 minutes. (PRNUM) Site half: SITENUM. Comes with D1 migration 0019, which has to be in place before the Worker, and the secret `BA_SHELF_TOKEN`. Without the secret everything stays read-only.
+
+### Changed
+
+- **The shelf page has every bottle that is in stock in Bar Assistant,** not only the ones with a record of their own here. Bottles without alcohol count too, juices and syrups don't. (PRNUM)
+- **Bar Assistant follows the bottles.** Counting the last bottle of something as empty marks it out, a new one marks it in, and so does buying it on the shopping list. The countdown while drinks are made is a guess, so that still asks first. (PRNUM)
+- **A general entry like "Gin" goes out with the last gin.** Before, drinks that ask for any gin could still be ordered. (PRNUM)
+- Something marked out on the site is off the off-menu list and the swaps at once, not after 5 minutes. (PRNUM)
 
 ## 2026-12-29
 
