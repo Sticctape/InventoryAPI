@@ -15,7 +15,9 @@ with [their own changelog](https://github.com/Sticctape/sticctape.github.io/blob
 
 ## [Unreleased]
 
-Empty. Everything merged so far is live.
+### Changed
+
+- **The Squirming Coil is always one of the four drinks a visitor sees,** and the other three are still drawn once a day. One drink that is named after a person is never among them. Signed in, the library is the same as before. ([#46](https://github.com/Sticctape/InventoryAPI/pull/46)) Nothing to set up: no migration, no secret.
 
 ## 2026-12-30
 
