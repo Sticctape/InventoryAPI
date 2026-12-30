@@ -15,6 +15,7 @@ import { barEvent, pushBarClosed } from './pos-notify';
 import { TAB_PUSH_TTL_S, MAX_PUSH_PER_TAB, fail, queueV2, registerPosRoutes, tabFromHeader } from './pos-routes';
 import { registerCreatorRoutes } from './creator';
 import { registerFeaturedRoutes } from './featured';
+import { registerGuestLinkRoutes } from './guest-link';
 import { registerBottleRoutes } from './bottle-routes';
 import { registerKioskRoutes } from './kiosk';
 import { registerOptionRoutes } from './option-routes';
@@ -383,6 +384,7 @@ registerUnlockRoutes(app);
 registerShoppingRoutes(app);
 registerOptionRoutes(app);
 registerKioskRoutes(app);
+registerGuestLinkRoutes(app);
 registerSpotifyRoutes(app);
 
 app.notFound(c => c.json({ error: 'Not found' }, 404));
