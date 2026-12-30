@@ -15,14 +15,13 @@ with [their own changelog](https://github.com/Sticctape/sticctape.github.io/blob
 
 ## [Unreleased]
 
-### Added
-
-- **Scanning a QR code signs a guest in.** The site's QR codes carry a code of their own, and `POST /login/link` turns it into the same 8-hour guest sign-in as the guest password. The code is not the password and can't be turned back into it. The owner can switch it off, or make a new one that ends all the old ones, and a new guest password ends them too. Scans and typed passwords are counted apart, so neither can block the other. ([#39](https://github.com/Sticctape/InventoryAPI/pull/39)) Site half: [45](https://github.com/Sticctape/sticctape.github.io/pull/45). Nothing to set up: no migration, no secret.
+Empty. Everything merged so far is live.
 
 ## 2026-12-30
 
 ### Added
 
+- **Scanning a QR code signs a guest in.** The site's QR codes carry a code of their own, and `POST /login/link` turns it into the same 8-hour guest sign-in as the guest password. The code is not the password and can't be turned back into it. The owner can switch it off, or make a new one that ends all the old ones, and a new guest password ends them too. Scans and typed passwords are counted apart, so neither can block the other. ([#39](https://github.com/Sticctape/InventoryAPI/pull/39)) Site half: [45](https://github.com/Sticctape/sticctape.github.io/pull/45). Nothing to set up: no migration, no secret.
 - **Stock, linked to Bar Assistant both ways.** Staff and the owner mark any ingredient in or out, and Bar Assistant has it at once. The owner adds new ones, with a photo, and they are created in Bar Assistant too. What is changed in Bar Assistant shows up here within about 5 minutes. ([#38](https://github.com/Sticctape/InventoryAPI/pull/38)) Site half: [44](https://github.com/Sticctape/sticctape.github.io/pull/44). Comes with D1 migration 0019, which has to be in place before the Worker, and the secret `BA_SHELF_TOKEN`. Without the secret everything stays read-only.
 
 ### Changed
