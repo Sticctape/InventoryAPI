@@ -7,7 +7,7 @@ import {
   parseBottleInput, setLevel, setPhoto, updateBottle,
 } from './bottles';
 import type { AppEnv } from './env';
-import { defer, jsonBody } from './http';
+import { defer, jsonBody, seeThrough } from './http';
 import { followBottles, guestShelf, markStock } from './inventory';
 import { writeError } from './inventory-routes';
 import { fail, needOwner, needSession, ok } from './pos-routes';
@@ -53,7 +53,7 @@ export function registerBottleRoutes(app: Hono<AppEnv>) {
     try {
       const id = await createBottle(c.env, input as NewBottle, link, level, legacy);
       if (!id) return fail(c, 409, 'too_many', 'The shelf is full');
-      await followBottles(c.env, input.ingredient_id ?? null, 'owner');
+      await seeThrough(c, followBottles(c.env, input.ingredient_id ?? null, 'owner'));
       return ok(c, { bottle: await ownerView(c.env, id) }, 201);
     } catch (err) {
       if (/UNIQUE/i.test(String(err))) return fail(c, 409, 'imported', 'That bottle was imported before');
@@ -77,7 +77,7 @@ export function registerBottleRoutes(app: Hono<AppEnv>) {
     }
     // Only for what says something about the stock: a new note on a bottle must not undo what was marked in Bar Assistant.
     if (input.ingredient_id !== undefined || (input.spares !== undefined && input.spares !== b.spares)) {
-      await followBottles(c.env, input.ingredient_id === undefined ? b.ingredient_id : input.ingredient_id, 'owner');
+      await seeThrough(c, followBottles(c.env, input.ingredient_id === undefined ? b.ingredient_id : input.ingredient_id, 'owner'));
     }
     return view(c, b.id);
   });
@@ -104,7 +104,7 @@ export function registerBottleRoutes(app: Hono<AppEnv>) {
     } else {
       return fail(c, 400, 'bad_request', 'level is 0 to 4 quarters');
     }
-    await followBottles(c.env, b.ingredient_id, 'owner');
+    await seeThrough(c, followBottles(c.env, b.ingredient_id, 'owner'));
     return view(c, b.id);
   });
 
@@ -116,7 +116,7 @@ export function registerBottleRoutes(app: Hono<AppEnv>) {
     if (typeof inStock !== 'boolean') return fail(c, 400, 'bad_request', 'in_stock must be true or false');
     if (b.ingredient_id === null) return fail(c, 409, 'not_linked', 'Link the bottle to a Bar Assistant ingredient first');
     try {
-      await markStock(c.env, b.ingredient_id, inStock, 'owner');
+      await seeThrough(c, markStock(c.env, b.ingredient_id, inStock, 'owner'));
     } catch (err) {
       return writeError(c, err);
     }

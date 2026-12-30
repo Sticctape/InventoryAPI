@@ -21,6 +21,12 @@ export function defer(c: Context<AppEnv>, task: Promise<unknown>) {
   }
 }
 
+/** Waits for it, and has it finish when the phone is gone before that: a request without a client is stopped halfway. */
+export function seeThrough<T>(c: Context<AppEnv>, task: Promise<T>): Promise<T> {
+  defer(c, task.then(() => {}, () => {}));
+  return task;
+}
+
 export function requireQueueRole(c: Context<AppEnv>) {
   const r = role(c);
   return r && QUEUE_ROLES.includes(r) ? r : null;

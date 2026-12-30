@@ -98,9 +98,11 @@ async function covered(c: Context<AppEnv>): Promise<Saved> {
   const copy = await saved(c.env);
   if (!copy) return read(c.env);
   const age = Date.now() - copy.at;
-  // What was marked in on the site makes drinks possible that this copy doesn't know: worth a short wait too.
-  const more = [...(await changesSince(c.env, copy.at)).values()].some(Boolean);
-  if ((age < FRESH_MS && !more) || Date.now() < askAgainAt) return copy;
+  // What was marked in on the site makes drinks possible that this copy doesn't know: worth a short wait too. What was marked out is
+  // taken off below, all but the drinks that a substitute had covered: worth a new list, not a wait.
+  const marked = [...(await changesSince(c.env, copy.at)).values()];
+  const more = marked.some(Boolean);
+  if ((age < FRESH_MS && !marked.length) || Date.now() < askAgainAt) return copy;
   askAgainAt = Date.now() + ASK_AGAIN_MS;
   const reading = read(c.env);
   defer(c, reading);
@@ -114,13 +116,15 @@ export async function canMake(c: Context<AppEnv>): Promise<Map<string, Drink> | 
   try {
     const [list, counted] = await Promise.all([covered(c), finished(c.env)]);
     const gone = usedUp(list.shelf, counted);
+    // Marked on the site after that list was read.
+    const marked = await changesSince(c.env, list.at);
+    for (const [id, inStock] of marked) if (!inStock) gone.add(id);
     // A category goes with the last of its bottles, also once Bar Assistant has that one as out. Unless we count a bottle under its own name.
     for (const k of list.categories) {
       const bottles = [...k.inStock, ...k.below.filter(id => counted.has(id))];
+      if (k.below.some(id => marked.get(id) && !gone.has(id))) continue; // a new one, which that list doesn't have
       if (!counted.has(k.id) && bottles.length && bottles.every(id => gone.has(id))) gone.add(k.id);
     }
-    // Marked out on the site after that list was read. General entries among them are marked by themselves (inventory.ts).
-    for (const [id, inStock] of await changesSince(c.env, list.at)) if (!inStock) gone.add(id);
     return new Map(list.drinks.filter(d => d.lines.every(ways => ways.some(w => !w.some(id => gone.has(id))))).map(d => [d.slug, d]));
   } catch (err) {
     console.error('Working out what we can make failed', err);

@@ -96,15 +96,20 @@ export function buildShelf(ingredients: any[]): Shelved[] {
 }
 
 interface Copy { at: number; list: Shelved[] }
+const ASK_AGAIN_MS = 30_000;
+let askAgainAt = 0; // per Worker instance, as in can-make.ts
+export const forgetShelfRead = () => { askAgainAt = 0; }; // for tests
 
 /** Never throws: with the homelab down it is the last copy, and with none at all no swaps are offered. */
 async function shelfCopy(env: Env): Promise<Copy> {
   const raw = await env.CACHE.get(SHELF_KEY);
   const copy = raw ? JSON.parse(raw) as Copy : null;
-  if (copy && Date.now() - copy.at < SHELF_FRESH_MS) return copy;
+  if (copy && (Date.now() - copy.at < SHELF_FRESH_MS || Date.now() < askAgainAt)) return copy;
+  askAgainAt = Date.now() + ASK_AGAIN_MS;
   try {
     const at = Date.now();
-    const next = { at, list: buildShelf(await ingredientPages(env)) };
+    // Our own copy knows how old it is, which one from ba.ts doesn't: what was marked since then has to stay marked in an outage.
+    const next = { at, list: buildShelf(await ingredientPages(env, copy ? { copy: false } : undefined)) };
     await env.CACHE.put(SHELF_KEY, JSON.stringify(next), { expirationTtl: SHELF_KEEP_S });
     return next;
   } catch (err) {

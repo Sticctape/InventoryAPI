@@ -208,7 +208,12 @@ export function registerShoppingRoutes(app: Hono<AppEnv>) {
       if (found instanceof Response) return found;
       try {
         await buy(c.env, op, found, body.qty ?? found.line.qty);
-        await soon(c, followBottles(c.env, found.line.ingredient_id, 'shopping', true));
+        await soon(c, (async () => {
+          const bought = new Date().toISOString();
+          await followBottles(c.env, found.line.ingredient_id, 'shopping', true);
+          // Undone while Bar Assistant was still at it: that had nothing to take back yet.
+          if (!await boughtRow(c.env, op)) await followUndo(c.env, found.line.ingredient_id, bought);
+        })());
         return view(c);
       } catch (err) {
         if (await boughtRow(c.env, op)) return view(c); // the same tap got in twice at once: it counted
@@ -306,7 +311,7 @@ async function buy(env: Env, op: string, { line, bottle, item }: { line: Line; b
         .bind(MAX_SPARES, qty, at, at, line.bottle_id),
     );
   } else if (BOTTLED.includes(line.section)) {
-    // A bottle we only know by name. Kept off the shelf page until the owner fills it in.
+    // A bottle we only know by name. Kept off the shelf page until the owner fills it in (see `untouched` in bottles.ts).
     const id = newId();
     steps.push(
       DB.prepare(`INSERT INTO bottles (id, brand, name, kind, size_ml, level_ml, spares, counted_at, listed, ingredient_id, ingredient_name, bought_on, created_at, updated_at)

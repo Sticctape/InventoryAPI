@@ -89,10 +89,18 @@ beforeEach(async () => {
   env = makeEnv({
     QUEUE_HUB: { idFromName: (n: string) => n, get: () => ({ fetch: async (_: string, init?: RequestInit) => { hub.push(JSON.parse(String(init?.body))); return Response.json({ sent: 1 }); } }) } as unknown as DurableObjectNamespace,
   });
-  vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input));
     asked.push(url);
     if (down) throw new TypeError('offline');
+    const change = /inventory\/ingredients\/batch-(store|delete)$/.exec(url.pathname);
+    if (change) {
+      const { ingredients } = JSON.parse(String(init!.body));
+      shelf = shelf.map(i => (ingredients.includes(i.id) ? { ...i, in_bar_shelf: change[1] === 'store' } : i));
+      const has = (id: number) => shelf.some(i => i.in_bar_shelf && (i.id === id || String(i.materialized_path ?? '').split('/').includes(String(id))));
+      bar = bar.map(c => (/rye|overholt/.test(c.slug) ? { ...c, in_bar_shelf: c.ingredients.every((l: any) => l.optional || has(l.ingredient.id)) } : c));
+      return new Response(null, { status: 204 });
+    }
     if (url.pathname === '/api/menu') return Response.json(MENU);
     if (url.pathname === '/api/ingredients') return Response.json({ data: shelf, meta: { last_page: 1 } });
     if (url.pathname === '/api/cocktails') {
@@ -233,6 +241,21 @@ describe('a finished bottle', () => {
 });
 
 describe('marked on the stock screen', () => {
+  it('goes all the way to an order: the last one out takes "any rye" along, whatever the countdown left in, and one in brings it back', async () => {
+    env.BA_SHELF_TOKEN = 'shelf-token';
+    const mark = (id: number, in_stock: boolean) => api('POST', `/stock/${id}`, { in_stock }, staff);
+    shelf = shelf.map(i => (i.id === 1 ? { ...i, in_bar_shelf: true } : i));
+    bottle(2, 0); // the countdown got there, and nobody answered the question
+    expect((await order('any-rye')).status).toBe(201);
+    expect((await mark(3, false)).body.items.map((i: any) => i.id)).toEqual([3, 1]);
+    expect((await order('any-rye')).body.code, 'at once').toBe('unavailable');
+    passes(6);
+    expect((await order('any-rye')).body.code, 'and later').toBe('unavailable');
+    forgetAsked();
+    await mark(2, true);
+    expect((await order('any-rye')).status).toBe(201);
+    expect((await order('overholt-only')).body.code).toBe('unavailable');
+  });
   const change = (id: number, inStock: number) => raw().prepare("INSERT OR REPLACE INTO stock_changes (ingredient_id, in_stock, source, at) VALUES (?, ?, 'owner', ?)").run(id, inStock, new Date(Date.now() + 5).toISOString());
   it('counts before the list is read again', async () => {
     expect((await order('overholt-only')).status).toBe(201);

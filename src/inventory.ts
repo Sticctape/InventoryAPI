@@ -1,14 +1,14 @@
 // The stock of the whole bar, linked both ways: Bar Assistant has the list and says what is in stock, the bottles we count
 // ourselves (src/bottles.ts) follow what is marked in or out, and Bar Assistant follows what is counted. Routes: inventory-routes.ts.
-import { type BaIngredient, type NewIngredient, type Source, ShelfWriteError, baIngredients, createIngredient, guestIngredients, refill, setInStock } from './ba-shelf';
+import { type BaIngredient, type Before, type NewIngredient, type Source, ShelfWriteError, baIngredients, baNow, createIngredient, giveBack, guestIngredients, justAlone, setInStock, takenOut, wentAlong } from './ba-shelf';
 import type { Kind } from './bottle-kind';
+import { suggestIngredient } from './bottle-match';
 import { baPhotoPath, photoPass } from './bottle-photos';
-import { type BottleRow, allBottles, bottleTitle, byShelf, finished, guestBottle } from './bottles';
+import { type BottleRow, allBottles, bottleTitle, byShelf, finished, guestBottle, untouched } from './bottles';
 import type { Env } from './env';
 import { plain } from './unlock-engine';
 
 const STOCK_FRESH_MS = 15_000; // the stock screen shows what someone just changed in Bar Assistant
-const TAKE_BACK_MS = 30 * 60_000;
 
 interface Pick { shown: boolean | null; kind: Kind | '' | null } // '': the owner says it is not a bottle
 const allPicks = async (env: Env) => new Map((await env.DB.prepare('SELECT ingredient_id AS id, shown, kind FROM shelf_picks')
@@ -20,6 +20,9 @@ const byIngredient = (bottles: BottleRow[]) => {
   return out;
 };
 
+/** Whether the bottles we keep of an ingredient say if it is on the shelf page. One off the shopping list that nobody filled in says nothing yet, unless it is finished. */
+const decides = (bottles: BottleRow[] | undefined) => !!bottles?.length && (!bottles.every(untouched) || bottles.every(finished));
+
 /** What has something more specific in stock: with a real gin there, "Gin" is no bottle of its own. */
 const covered = (list: BaIngredient[]) => new Set(list.filter(i => i.in_stock).flatMap(i => i.up));
 
@@ -28,8 +31,14 @@ const kindNow = (i: BaIngredient, pick: Pick | undefined) => (pick?.kind === '' 
 /** Whether an ingredient we keep no bottle of is on the shelf page while it is in stock. */
 function shown(i: BaIngredient, pick: Pick | undefined, above: Set<number>): boolean {
   if (pick?.shown != null) return pick.shown;
-  return kindNow(i, pick) !== null && !(i.general && (above.has(i.id) || !i.image));
+  const kind = kindNow(i, pick);
+  if (kind === null) return false;
+  // "Orange Liqueur" without a picture is what recipes ask for, and the real one stands next to it. A wine is often just called that.
+  return !i.general || (!above.has(i.id) && (i.image !== null || kind === 'other'));
 }
+
+/** Two names with the same words are one name. One without a single Latin letter only is when it is spelled the same. */
+const sameName = (s: string) => plain(s) || s.toLowerCase();
 
 const photoOf = (i: BaIngredient, pass: string) => i.image && baPhotoPath(i.image.id, i.image.ver, pass);
 
@@ -49,11 +58,14 @@ export async function guestShelf(env: Env, later: (job: Promise<unknown>) => voi
     const g = guestBottle(b, pass);
     return { ...g, photo: g.photo ?? (i ? photoOf(i, pass) : null) };
   });
+  const rest = [...known.values()].filter(i => i.in_stock && !decides(ours.get(i.id)) && shown(i, picks.get(i.id), above));
+  // A bottle of ours that isn't linked yet is probably one of these: not twice, and not at all when the owner keeps it off the page.
+  const unlinked = new Set(bottles.filter(b => b.ingredient_id === null).map(b => suggestIngredient(b, rest)?.id));
   const seen = new Set<string>();
-  for (const i of known.values()) {
+  for (const i of rest) {
+    if (unlinked.has(i.id)) continue;
     const pick = picks.get(i.id);
-    if (!i.in_stock || ours.has(i.id) || !shown(i, pick, above)) continue;
-    const words = plain(i.name).split(' ').sort().join(' '); // one bottle entered twice, as "Vida Del Maguey" and "Del Maguey Vida"
+    const words = sameName(i.name).split(' ').sort().join(' '); // one bottle entered twice, as "Vida Del Maguey" and "Del Maguey Vida"
     if (seen.has(words)) continue;
     seen.add(words);
     shelf.push({ brand: '', name: i.name, kind: kindNow(i, pick) ?? 'other', style: null, abv: i.abv, photo: photoOf(i, pass) });
@@ -71,11 +83,12 @@ function itemView(i: BaIngredient, x: { names: Map<number, string>; ours: Map<nu
   const own = [...bottles].sort((a, b) => Number(finished(a)) - Number(finished(b)));
   const photo = own.find(b => b.photo);
   return {
-    id: i.id, name: i.name, in_stock: i.in_stock, abv: i.abv, up: i.up,
+    id: i.id, name: i.name, abv: i.abv, up: i.up,
+    in_stock: i.in_stock && !(bottles.length && bottles.every(finished)), // the countdown emptied it: its drinks are off already, and "in" makes it a full one
     kind: bottles[0]?.kind ?? kindNow(i, pick),
     group: i.up.length ? x.names.get(i.up[0]!) ?? null : null, // for what is not a bottle: "Juices"
     photo: photo ? guestBottle(photo, x.pass).photo : photoOf(i, x.pass),
-    on_shelf: bottles.length ? bottles.some(b => b.listed) : shown(i, pick, x.above),
+    on_shelf: decides(bottles) ? bottles.some(b => b.listed) : shown(i, pick, x.above),
     bottles: x.owner ? own.map(b => ({ id: b.id, label: bottleTitle(b), size_ml: b.size_ml, level_ml: b.level_ml, spares: b.spares })) : null,
   };
 }
@@ -114,26 +127,19 @@ async function itemsNow(env: Env, ids: number[], owner: boolean) {
 
 /**
  * A general entry ("Gin") that is in stock goes out with the last of its bottles, or every gin drink could still be ordered.
- * Not for a name off a label, or for what isn't a bottle: simple syrup is there without the honey syrup under it.
+ * Not when it was in stock without any of them before this one came in by a wrong tap (`alone`), for a name off a label, or for what isn't a bottle: simple syrup is there without the honey syrup under it.
  */
-function alongWith(id: number, list: BaIngredient[], ours: Map<number, BottleRow[]>): number[] {
+function alongWith(id: number, list: BaIngredient[], ours: Map<number, BottleRow[]>, alone: number[] = []): number[] {
   const known = new Map(list.map(i => [i.id, i]));
   const out = [id];
+  if (!known.get(id)?.in_stock) return out; // it was no part of what is there
   for (const up of [...(known.get(id)?.up ?? [])].reverse()) {
     const a = known.get(up);
-    if (!a?.in_stock || !a.general || a.kind === null || (ours.get(up) ?? []).some(b => !finished(b))) continue;
-    if (!list.some(i => i.in_stock && !out.includes(i.id) && i.up.includes(up))) out.push(up);
+    if (!a?.in_stock || !a.general || a.kind === null || alone.includes(up) || (ours.get(up) ?? []).some(b => !finished(b))) continue;
+    // One whose bottles are all finished is only still in stock because the countdown asks first.
+    if (!list.some(i => i.in_stock && !out.includes(i.id) && i.up.includes(up) && !ours.get(i.id)?.every(finished))) out.push(up);
   }
   return out;
-}
-
-interface Before { bottles: [id: string, level_ml: number | null, spares: number, counted_at: string | null][]; also: number[] }
-
-/** What marking this one out did, if that was just now. */
-async function justNow(env: Env, id: number): Promise<Before | null> {
-  const r = await env.DB.prepare('SELECT before FROM stock_changes WHERE ingredient_id = ? AND in_stock = 0 AND at > ?')
-    .bind(id, new Date(Date.now() - TAKE_BACK_MS).toISOString()).first<{ before: string | null }>();
-  return r?.before ? JSON.parse(r.before) as Before : null;
 }
 
 export interface Marked {
@@ -141,33 +147,37 @@ export interface Marked {
   bottles: 'emptied' | 'restored' | 'full' | null;         // what that meant for the bottles we count
 }
 
+/** The general entries above it that went out with the last of theirs: they are back with the first one, whichever that is. */
+const backWith = async (env: Env, id: number, list: BaIngredient[]) => {
+  const up = (list.find(i => i.id === id)?.up ?? []).filter(a => list.some(i => i.id === a && !i.in_stock));
+  return up.length ? wentAlong(env, up) : [];
+};
+
+/** The general entries above it that are in stock with nothing under them. */
+const aloneAbove = (id: number, list: BaIngredient[]) => (list.find(i => i.id === id)?.up ?? [])
+  .filter(up => list.some(i => i.id === up && i.in_stock) && !list.some(i => i.in_stock && i.up.includes(up)));
+
 /** Someone says it is there, or gone. Bar Assistant first: nothing changes here when it refuses. */
 export async function markStock(env: Env, id: number, inStock: boolean, source: Source): Promise<Marked> {
   const ba = await baIngredients(env, 60_000);
   if (!ba) throw new ShelfWriteError('ba_unavailable', UNREACHABLE);
   const ours = byIngredient(await allBottles(env));
   const mine = ours.get(id) ?? [];
-  const at = new Date().toISOString();
   let ids: number[];
   let bottles: Marked['bottles'] = null;
   if (inStock) {
-    const before = await justNow(env, id);
-    ids = [id, ...(before?.also ?? [])];
-    await setInStock(env, ids, true, source);
-    if (mine.length && mine.every(finished)) {
-      const back = (before?.bottles ?? []).filter(([b]) => mine.some(m => m.id === b));
-      if (back.length) {
-        await env.DB.batch(back.map(([b, level, spares, counted]) => env.DB.prepare(
-          'UPDATE bottles SET level_ml = ?, spares = ?, counted_at = ?, updated_at = ? WHERE id = ? AND level_ml IS 0 AND spares = 0').bind(level, spares, counted, at, b)));
-      } else await refill(env, [id]).run();
-      bottles = back.length ? 'restored' : 'full';
-    }
+    const before = (await takenOut(env, [id])).get(id);
+    ids = [id, ...await backWith(env, id, ba.list)];
+    await setInStock(env, ids, true, source, { alone: aloneAbove(id, ba.list) } satisfies Before);
+    if (mine.length && mine.every(finished)) bottles = await giveBack(env, [id], before ? new Map([[id, before]]) : new Map()) ? 'restored' : 'full';
   } else {
-    ids = alongWith(id, ba.list, ours);
+    ids = alongWith(id, ba.list, ours, await justAlone(env, id));
     const full = mine.filter(b => !finished(b));
-    const before: Before = { bottles: full.map(b => [b.id, b.level_ml, b.spares, b.counted_at]), also: ids.slice(1) };
-    await setInStock(env, ids, false, source, before.bottles.length || before.also.length ? before : null);
+    // With next to nothing left it was no wrong tap: in again means a new bottle.
+    const worthKeeping = full.some(b => b.level_ml === null || b.spares > 0 || b.level_ml > b.size_ml * 0.3);
+    await setInStock(env, ids, false, source, worthKeeping ? { bottles: full.map(b => [b.id, b.level_ml, b.spares, b.counted_at]) } satisfies Before : null);
     if (full.length) {
+      const at = new Date().toISOString();
       await env.DB.prepare('UPDATE bottles SET level_ml = 0, spares = 0, counted_at = ?, updated_at = ? WHERE id IN (SELECT value FROM json_each(?))')
         .bind(at, at, JSON.stringify(full.map(b => b.id))).run();
       bottles = 'emptied';
@@ -193,9 +203,7 @@ export async function followBottles(env: Env, id: number | null, source: Source,
     const ba = await baIngredients(env);
     const now = ba?.checked && ba.list.find(i => i.id === id);
     if (!now || now.in_stock === want) return;
-    if (want) return await setInStock(env, [id, ...((await justNow(env, id))?.also ?? [])], true, source);
-    const ids = alongWith(id, ba.list, ours);
-    await setInStock(env, ids, false, source, ids.length > 1 ? { bottles: [], also: ids.slice(1) } satisfies Before : null);
+    await setInStock(env, want ? [id, ...await backWith(env, id, ba.list)] : alongWith(id, ba.list, ours), want, source);
   } catch (err) {
     console.error('Bar Assistant could not follow a bottle', err);
   }
@@ -205,9 +213,10 @@ export async function followBottles(env: Env, id: number | null, source: Source,
 export async function followUndo(env: Env, id: number | null, boughtAt: string): Promise<void> {
   if (id === null) return;
   try {
-    if ((await allBottles(env)).some(b => b.ingredient_id === id)) return await followBottles(env, id, 'shopping');
+    const bottles = byIngredient(await allBottles(env));
+    if (bottles.has(id)) return await followBottles(env, id, 'shopping');
     const ours = await env.DB.prepare("SELECT 1 FROM stock_changes WHERE ingredient_id = ? AND in_stock = 1 AND source = 'shopping' AND at >= ?").bind(id, boughtAt).first();
-    if (ours) await setInStock(env, [id], false, 'shopping');
+    if (ours) await setInStock(env, alongWith(id, (await baIngredients(env))?.list ?? [], bottles), false, 'shopping');
   } catch (err) {
     console.error('Bar Assistant could not follow an undone purchase', err);
   }
@@ -223,12 +232,11 @@ export type Added = { exists: Awaited<ReturnType<typeof itemsNow>>[number] }
 
 /** Puts a new ingredient in Bar Assistant. It has no rule against the same name twice, so we look first. */
 export async function addIngredient(env: Env, input: NewIngredient & { kind: Kind | null; inStock: boolean }): Promise<Added> {
-  const ba = await baIngredients(env, 0);
-  if (!ba?.checked) throw new ShelfWriteError('ba_unavailable', UNREACHABLE);
-  const words = (s: string) => plain(s) || s.toLowerCase();
-  const twin = ba.list.find(i => words(i.name) === words(input.name));
-  if (twin) return { exists: itemView(twin, await parts(env, ba.list, true)) };
-  if (input.parentId !== null && !ba.list.some(i => i.id === input.parentId)) return { error: 'unknown_parent' };
+  const list = await baNow(env);
+  if (!list) throw new ShelfWriteError('ba_unavailable', UNREACHABLE);
+  const twin = list.find(i => sameName(i.name) === sameName(input.name));
+  if (twin) return { exists: itemView(twin, await parts(env, list, true)) };
+  if (input.parentId !== null && !list.some(i => i.id === input.parentId)) return { error: 'unknown_parent' };
 
   const { id, photoSaved } = await createIngredient(env, input);
   await setPick(env, id, { shown: input.kind !== null, kind: input.kind });
@@ -258,11 +266,10 @@ export async function showOnShelf(env: Env, id: number, pick: { shown?: boolean;
   const ba = await baIngredients(env);
   if (!ba) throw new ShelfWriteError('ba_unavailable', UNREACHABLE);
   if (!ba.list.some(i => i.id === id)) return null;
-  const mine = await env.DB.prepare('SELECT COUNT(*) AS n FROM bottles WHERE ingredient_id = ?').bind(id).first<{ n: number }>();
-  if (mine?.n) {
-    // Their version goes up, or a form that is still open would bring the old answer back.
-    await env.DB.prepare('UPDATE bottles SET listed = COALESCE(?, listed), kind = COALESCE(?, kind), version = version + 1, updated_at = ? WHERE ingredient_id = ?')
-      .bind(pick.shown === undefined ? null : Number(pick.shown), pick.kind ?? null, new Date().toISOString(), id).run();
-  } else await setPick(env, id, pick);
+  // Bottles of our own go by their own switch. Their version goes up, or a form that is still open would bring the old answer back.
+  const r = await env.DB.prepare('UPDATE bottles SET listed = COALESCE(?, listed), kind = COALESCE(?, kind), version = version + 1, updated_at = ? WHERE ingredient_id = ?')
+    .bind(pick.shown === undefined ? null : Number(pick.shown), pick.kind ?? null, new Date().toISOString(), id).run();
+  // Kept here as well, for when that bottle is deleted. Not that it's no bottle: we have one.
+  await setPick(env, id, r.meta.changes ? { shown: pick.shown, kind: pick.kind ?? undefined } : { shown: pick.shown ?? (pick.kind === undefined ? undefined : pick.kind !== null), kind: pick.kind });
   return (await itemsNow(env, [id], true))[0] ?? null;
 }

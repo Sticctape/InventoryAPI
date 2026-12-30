@@ -8,7 +8,7 @@ CREATE TABLE stock_changes (
   in_stock INTEGER NOT NULL CHECK (in_stock IN (0, 1)),
   source TEXT NOT NULL,                 -- owner, staff, or shopping (a bottle that was bought)
   at TEXT NOT NULL,                     -- after Bar Assistant said yes
-  before TEXT                           -- JSON: the bottles that marking it out emptied, and the general entries that went out along with it
+  before TEXT                           -- JSON, what it takes to go back: the bottles that marking it out emptied, or how general entries came along (Before in src/ba-shelf.ts)
 );
 CREATE INDEX idx_stock_changes_at ON stock_changes (at);
 

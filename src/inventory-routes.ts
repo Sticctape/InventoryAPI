@@ -4,7 +4,7 @@ import { ShelfWriteError } from './ba-shelf';
 import { KINDS, NAME_MAX } from './bottles';
 import type { Kind } from './bottle-kind';
 import type { AppEnv } from './env';
-import { jsonBody } from './http';
+import { jsonBody, seeThrough } from './http';
 import { addIngredient, markStock, showOnShelf, stockList } from './inventory';
 import { sniffImageType } from './photos';
 import { fail, needOwner, needStaff, ok } from './pos-routes';
@@ -61,7 +61,7 @@ export function registerInventoryRoutes(app: Hono<AppEnv>) {
     const photo = body.photo == null ? null : pictureOf(body.photo);
     if (body.photo != null && !photo) return fail(c, 400, 'bad_photo', "That photo can't be used. Try another one, or add the ingredient without it.");
     try {
-      const added = await addIngredient(c.env, { name, kind: body.kind, abv, parentId, inStock, photo });
+      const added = await seeThrough(c, addIngredient(c.env, { name, kind: body.kind, abv, parentId, inStock, photo }));
       if ('exists' in added) return fail(c, 409, 'exists', `${added.exists.name} is in Bar Assistant already`, { item: added.exists });
       if ('error' in added) return fail(c, 400, added.error, 'What it counts as is not in Bar Assistant any more. Pick something else.');
       return ok(c, added, 201);
@@ -78,7 +78,7 @@ export function registerInventoryRoutes(app: Hono<AppEnv>) {
     if (typeof inStock !== 'boolean') return fail(c, 400, 'bad_request', 'in_stock must be true or false');
     if (!idOf(c)) return fail(c, 404, 'unknown_ingredient', 'There is no such ingredient');
     try {
-      return ok(c, await markStock(c.env, idOf(c), inStock, r === 'owner' ? 'owner' : 'staff'));
+      return ok(c, await seeThrough(c, markStock(c.env, idOf(c), inStock, r === 'owner' ? 'owner' : 'staff')));
     } catch (err) {
       return writeError(c, err);
     }

@@ -140,19 +140,81 @@ describe('in and out', () => {
     expect((await mark(2, false)).body.bottles).toBe('emptied');
     expect([row(a), row(b)]).toMatchObject([{ level_ml: 0, spares: 0 }, { level_ml: 0, spares: 0 }]);
     await mark(2, false); // tapping it twice must not forget what was in them
-    minutes(20);
+    minutes(9 * 60); // the next morning, and there were spares
     expect((await mark(2, true)).body.bottles).toBe('restored');
     expect([row(a), row(b)]).toEqual(before);
+    raw().exec('UPDATE bottles SET level_ml = 0, spares = 0');
+    expect((await mark(2, true)).body.bottles, 'that was then').toBe('full');
   });
 
   it('takes one that comes back later for a full bottle', async () => {
-    const [a, b] = [await bottle(2, { level: 1, spares: 1 }), await bottle(2)];
+    const a = await bottle(2);
     minutes(1);
-    await api('POST', `/bottles/${b}/level`, { level: 1 }); // counted last
+    const b = await bottle(2); // the newest of the two
     await mark(2, false);
     minutes(31);
     expect((await mark(2, true)).body).toMatchObject({ bottles: 'full', items: [{ in_stock: true, bottles: [{ id: b, level_ml: 750, spares: 0 }, { id: a, level_ml: 0 }] }] });
     expect((await mark(2, true)).body.bottles).toBeNull();
+  });
+
+  it('takes one that was nearly empty for a new bottle when it comes back', async () => {
+    const a = await bottle(2, { level: 1 });
+    await mark(2, false);
+    minutes(10);
+    expect((await mark(2, true)).body.bottles).toBe('full');
+    expect(row(a).level_ml).toBe(750);
+  });
+
+  it('goes through with it when the phone is gone before the answer', async () => {
+    const kept: Promise<unknown>[] = [];
+    const held = { ...ctx(), waitUntil: (p: Promise<unknown>) => { kept.push(p); } } as unknown as ExecutionContext;
+    const send = (path: string, body: object) => app.request(`/api/v2${path}`, { method: 'POST', headers: { Origin: 'https://streeter.cc', Authorization: `Bearer ${owner}` }, body: JSON.stringify(body) }, env, held);
+    const a = await bottle(2);
+    for (const [path, body] of [['/stock/3', { in_stock: false }], ['/stock', { name: 'Roku Gin', kind: 'gin' }], [`/bottles/${a}/level`, { level: 0 }], [`/bottles/${a}/stock`, { in_stock: true }]] as const) {
+      kept.length = 0;
+      const answer = send(path, body);
+      await vi.waitFor(() => expect(kept.length, path).toBeGreaterThan(0));
+      await answer;
+    }
+  });
+
+  it('looks again when Bar Assistant did not answer in time, and goes on when it was done', async () => {
+    const a = await bottle(2);
+    const real = globalThis.fetch;
+    const lost = async (input: any, init: any) => { const r = await real(input, init); if (init?.method === 'POST') throw new DOMException('late', 'TimeoutError'); return r; };
+    vi.stubGlobal('fetch', lost);
+    expect((await mark(2, false)).body).toMatchObject({ bottles: 'emptied', items: [{ in_stock: false }] });
+    expect([isIn(2), row(a).level_ml]).toEqual([false, 0]);
+    const r = await add();
+    expect([r.status, r.body.item?.name, r.body.item?.kind, r.body.in_stock]).toEqual([201, 'Roku Gin', 'gin', true]);
+    vi.stubGlobal('fetch', async (input: any, init: any) => { if (init?.method === 'POST') throw new DOMException('late', 'TimeoutError'); return real(input, init); });
+    expect(await mark(3, false)).toMatchObject({ status: 503, body: { code: 'ba_unavailable' } });
+    expect((await add({ name: 'Never arrived' })).status).toBe(503);
+    expect(await names()).toContain('Knickerbocker Gin');
+  });
+
+  it('takes "Gin" out when the other gin is only still in because nobody answered the countdown', async () => {
+    const a = await bottle(2);
+    raw().prepare('UPDATE bottles SET level_ml = 0 WHERE id = ?').run(a);
+    expect((await mark(3, false)).body.items.map((i: any) => i.name)).toEqual(['Knickerbocker Gin', 'Gin']);
+    expect([isIn(1), isIn(2)]).toEqual([false, true]);
+  });
+
+  it('calls out what the countdown emptied, so that one tap brings its drinks back', async () => {
+    const a = await bottle(2);
+    raw().prepare('UPDATE bottles SET level_ml = 0 WHERE id = ?').run(a);
+    expect(await item(2, staff)).toMatchObject({ in_stock: false });
+    expect((await mark(2, true, staff)).body).toMatchObject({ bottles: 'full', items: [{ in_stock: true }] });
+    expect(row(a).level_ml).toBe(750);
+  });
+
+  it('brings "Gin" back with the first gin, whichever that is', async () => {
+    await mark(2, false);
+    await mark(3, false);
+    expect(isIn(1)).toBe(false);
+    minutes(3 * 60);
+    expect((await mark(10, true)).body.items.map((i: any) => i.name)).toEqual(['Old Tom Gin', 'Gin']);
+    expect(isIn(1)).toBe(true);
   });
 
   it('takes "Gin" out along with the last gin, and brings it back with it', async () => {
@@ -163,6 +225,19 @@ describe('in and out', () => {
     expect(sent().at(-1)).toEqual(['batch-delete', [3, 1]]);
     await mark(3, true);
     expect([isIn(1), isIn(2), isIn(3)]).toEqual([true, false, true]);
+  });
+
+  it('leaves "Gin" alone when it was in on its own before a wrong tap, or when this one was not in at all', async () => {
+    for (const id of [2, 3]) ba.all.get(id)!.in = false;
+    expect((await mark(10, false)).body.items.map((i: any) => i.name)).toEqual(['Old Tom Gin']);
+    expect(isIn(1)).toBe(true);
+    await mark(10, true);
+    minutes(1);
+    expect((await mark(10, false)).body.items.map((i: any) => i.name)).toEqual(['Old Tom Gin']);
+    expect(isIn(1)).toBe(true);
+    await mark(10, true);
+    minutes(3 * 60);
+    expect((await mark(10, false)).body.items.map((i: any) => i.name), 'that one was poured').toEqual(['Old Tom Gin', 'Gin']);
   });
 
   it('leaves "Gin" alone while we count a bottle by that name, and simple syrup always', async () => {
@@ -233,6 +308,60 @@ describe('the shelf page', () => {
     expect((await api('POST', '/stock/77/shelf', { shown: true })).status).toBe(404);
   });
 
+  it('has a bottle once, linked or not, and none of what the owner keeps off it', async () => {
+    const a = await bottle(3, { ingredient_id: null, brand: 'New Holland', name: 'Knickerbocker' });
+    expect(await names()).toEqual(['Citadelle Gin', 'Knickerbocker', 'Seedlip Spice 94']);
+    await api('PATCH', `/bottles/${a}`, { version: 1, listed: false });
+    expect(await names()).toEqual(['Citadelle Gin', 'Seedlip Spice 94']);
+    const b = await bottle(2);
+    await api('POST', '/stock/2/shelf', { shown: false });
+    await api('DELETE', `/bottles/${b}`);
+    expect(await names(), 'also when its record is gone').toEqual(['Seedlip Spice 94']);
+  });
+
+  it('follows what the owner says it is', async () => {
+    const { id } = (await add({ name: 'Coco Lopez', kind: 'liqueur', parent_id: null, abv: null })).body;
+    expect(await names()).toContain('Coco Lopez');
+    expect((await api('POST', `/stock/${id}/shelf`, { kind: null })).body.item).toMatchObject({ kind: null, on_shelf: false });
+    expect(await names()).not.toContain('Coco Lopez');
+    expect((await api('POST', `/stock/${id}/shelf`, { kind: 'other' })).body.item).toMatchObject({ kind: 'other', on_shelf: true });
+    await api('POST', `/stock/${id}/shelf`, { shown: false });
+    await api('POST', `/stock/${id}/shelf`, { shown: false, kind: 'liqueur' });
+    expect(await names()).not.toContain('Coco Lopez');
+  });
+
+  it('keeps showing what was bought, until the owner says otherwise about that bottle', async () => {
+    const { line } = (await api('POST', '/shopping', { label: 'Citadelle Gin', ingredient_id: 2, section: 'spirits' })).body;
+    await api('POST', '/shopping/bought', { op: 'inventory-shown', line });
+    await settle();
+    expect(await names()).toContain('Citadelle Gin');
+    expect(await item(2)).toMatchObject({ on_shelf: true, bottles: [{ level_ml: 750 }] });
+    expect((await api('POST', '/stock/2/shelf', { shown: false })).body.item.on_shelf).toBe(false);
+    expect(await names()).not.toContain('Citadelle Gin');
+  });
+
+  it('has a wine that is only called that, but no "Orange Liqueur" without a picture', async () => {
+    ba.all.set(30, { name: 'Cava', in: true });
+    expect(await names()).toContain('Cava');
+    expect(await names()).not.toContain('Orange Liqueur');
+  });
+
+  it('tells names apart that have no Latin letters', async () => {
+    ba.all.set(20, { name: '\u5c71\u5d0e', in: true, strength: 43, up: 21 });
+    ba.all.set(21, { name: 'Whiskey', in: true, strength: 40 });
+    ba.all.set(22, { name: '\u767d\u5dde', in: true, strength: 43, up: 21 });
+    expect((await names()).filter(n => /[^ -~]/.test(n))).toHaveLength(2);
+  });
+
+  it('asks Bar Assistant once, however many guests come at the same time or while it hangs', async () => {
+    await shelf();
+    minutes(6);
+    const before = ba.reads;
+    await Promise.all(Array.from({ length: 20 }, () => api('GET', '/shelf', undefined, guest)));
+    await settle();
+    expect(ba.reads - before).toBe(Math.ceil(ba.all.size / 2)); // one for every page
+  });
+
   it('never keeps a guest waiting for the homelab, and catches up after the answer', async () => {
     await shelf();
     ba.all.get(2)!.in = false;
@@ -244,6 +373,7 @@ describe('the shelf page', () => {
     ba.down = true;
     minutes(60);
     expect(await names()).toEqual(['Knickerbocker Gin', 'Seedlip Spice 94']);
+    minutes(1);
     STOCK_TIMING.guestWaitMs = 10;
     vi.stubGlobal('fetch', () => new Promise(() => {})); // it hangs
     const r = await api('GET', '/shelf', undefined, guest);
@@ -274,9 +404,27 @@ describe('the shelf page', () => {
       expect((await get(bad)).status, bad).toBe(404);
     }
     expect([...r2.map.keys()]).toHaveLength(1);
+    expect((await get(path.replace('ba-92', 'ba-092'))).status, 'another spelling of the same picture').toBe(404);
     expect(list.find(b => b.name === 'Knickerbocker Gin').photo).toBeNull();
     await bottle(2);
     expect((await shelf())[0]).toMatchObject({ name: 'Bottle 2', photo: path }); // our bottle has none of its own
+  });
+});
+
+describe('adding right after something else', () => {
+  it('has the new one in the saved list, though KV takes only one copy a second', async () => {
+    await api('GET', '/stock');
+    minutes(1);
+    const kv = env.CACHE as any;
+    const put = kv.put.bind(kv);
+    let last = -Infinity;
+    kv.put = async (key: string, ...rest: unknown[]) => {
+      if (key === 'stock:ingredients') { if (Date.now() - last < 1000) throw new Error('429'); last = Date.now(); }
+      return put(key, ...rest);
+    };
+    expect((await add()).status).toBe(201);
+    expect((await api('GET', '/stock')).body.items.map((i: any) => i.name)).toContain('Roku Gin');
+    expect(await names()).toContain('Roku Gin');
   });
 });
 
@@ -293,6 +441,17 @@ describe('marked in Bar Assistant itself', () => {
     await api('GET', '/stock');
     expect([row(a).level_ml, row(b).level_ml]).toEqual([750, 375]);
     expect((await api('GET', '/bottles')).body.bottles.map((x: any) => [x.name, x.offer])).toEqual([['Bottle 2', null], ['Bottle 3', 'in']]);
+  });
+
+  it('puts back what a wrong tap here had emptied', async () => {
+    const a = await bottle(2, { level: 1, spares: 2 });
+    await mark(2, false, staff);
+    await api('GET', '/stock');
+    expect(row(a)).toMatchObject({ level_ml: 0, spares: 0 });
+    minutes(2);
+    ba.all.get(2)!.in = true;
+    await api('GET', '/stock');
+    expect(row(a)).toMatchObject({ level_ml: 188, spares: 2 });
   });
 
   it('is not mistaken for a change made here while the list was on its way', async () => {
@@ -382,6 +541,30 @@ describe('the shopping list', () => {
     expect([isIn(5), isIn(10)]).toEqual([false, false]);
   });
 
+  it('undoes all of it: the general entry it brought back, and one that Bar Assistant was still busy with', async () => {
+    await mark(2, false);
+    await mark(3, false);
+    const line = async (id: number, label: string) => (await api('POST', '/shopping', { label, ingredient_id: id })).body.line;
+    const gin = await buy(await line(3, 'Knickerbocker Gin'));
+    expect([isIn(1), isIn(3)]).toEqual([true, true]);
+    await undo(gin);
+    expect([isIn(1), isIn(3)]).toEqual([false, false]);
+
+    ba.all.get(5)!.in = false;
+    minutes(2);
+    const limes = await line(5, 'Lime juice');
+    let go = () => {};
+    ba.slow = () => new Promise(done => { go = done; });
+    const buying = api('POST', '/shopping/bought', { op: 'inventory-slow', line: limes });
+    await vi.waitFor(() => expect(ba.writes.at(-1)!.body.ingredients).toEqual([5]));
+    ba.slow = null;
+    raw().exec("DELETE FROM shopping_bought WHERE id = 'inventory-slow'"); // what the undo did
+    go();
+    await buying;
+    await settle();
+    expect(isIn(5)).toBe(false);
+  });
+
   it('leaves alone what was in stock before', async () => {
     const id = await buy((await api('POST', '/shopping', { label: 'Lime juice', ingredient_id: 5 })).body.line);
     await undo(id);
@@ -412,6 +595,9 @@ describe('what a name says', () => {
     ['Seedlip Garden 108', [], 0, 'zero'],
     ['The Spirit of Tequila', ['Tequila', 'Non-Alcoholic Tequila'], 0, 'zero'],
     ['Whiskey Alternative', [], 0, 'zero'],
+    ['Extra Virgin Olive Oil', [], 0, null],
+    ['Milk alternative', [], 0, null],
+    ['Non-Alcoholic Ginger Beer', [], 0, null],
     ['Lime juice', ['Juices'], 0, null],
     ['Honey syrup', ['Sweeteners', 'Syrups'], 0, null],
     ['Vanilla extract', [], 0, null],
@@ -419,7 +605,7 @@ describe('what a name says', () => {
   ])('%s', (name, above, strength, want) => { expect(kindOf(name, above, strength)).toBe(want); });
 
   it('tells a label from what a recipe calls for', () => {
-    expect(['Gin', 'Orange Liqueur', 'Blended Scotch Whisky', 'Crème de Cacao (White)'].map(isGeneral)).toEqual([true, true, true, true]);
+    expect(['Gin', 'Orange Liqueur', 'Blended Scotch Whisky', 'Crème de Cacao (White)', 'Crème de banane'].map(isGeneral)).toEqual([true, true, true, true, true]);
     expect(['Citadelle Gin', 'Campari', 'St-Germain', 'Smith & Cross Rum'].map(isGeneral)).toEqual([false, false, false, false]);
   });
 });

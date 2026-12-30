@@ -604,13 +604,18 @@ Errors: 409 `exists` with the `item` that has the same words in its name, 400 `u
 `unknown_ingredient`, 502 `ba_forbidden`, 503 `ba_unavailable`, 503 `not_configured`, 503 `library_unavailable`.
 
 - **Bar Assistant first.** Nothing changes here when it refuses or can't be reached. The answer says so and the owner tries again.
-- **Marking out empties our bottles of it,** spares too. Marking it in again within 30 minutes brings them back as they were; later, the
-  one counted last is a full one again. The same happens when Bar Assistant itself says it is back in.
-- **General entries** like "Gin" go out with the last bottle under them, or every gin drink could still be ordered, and come back with
-  it when that was a mistake. Which names are general is a list of words in `src/bottle-kind.ts`.
+  When there was no answer in time it looks what Bar Assistant has now, and goes on if the change is there.
+- **Marking out empties our bottles of it,** spares too. In again within 30 minutes, or within a day when there were spares, was a wrong
+  tap: they are as they were. Otherwise, or when there was next to nothing left, the one counted last is a full one. The same happens
+  when Bar Assistant itself says it is back in.
+- **What the countdown emptied** is out on the stock screen, although Bar Assistant still has it in until the owner answers `offer`.
+  Its drinks are off already, and marking it in makes the bottle a full one.
+- **General entries** like "Gin" go out with the last bottle under them, or every gin drink could still be ordered, and are back with
+  the first one that comes in. Which names are general is a list of words in `src/bottle-kind.ts`.
 - **Shopping:** what was bought goes in, an undone purchase takes it out again.
 - **One at a time.** Bar Assistant reads its whole stock, changes it and writes all of it back, so of two changes at once it would lose
-  one. `stock_turn` lets one through at a time. A turn that was never given back ends after 12 seconds.
+  one. `stock_turn` lets one through at a time. A turn that was never given back ends after 15 seconds. A change goes on when the phone
+  that sent it is gone.
 - **Saved copies:** the ingredients are kept in KV (`stock:ingredients`): 15 seconds for the stock screen, 5 minutes for guests, who
   don't wait for a new one. `stock_changes` holds what was marked here, newer than any copy, so `/shelf`, `/cocktails`, the off-menu
   check and the swaps go by it at once. Something changed in Bar Assistant itself takes up to about 5 minutes to get there.
@@ -620,9 +625,9 @@ Errors: 409 `exists` with the `item` that has the same words in its name, 400 `u
 
 In stock in Bar Assistant, and a bottle: a spirit, liqueur, amaro, wine, bitters, or something without alcohol that is sold in their
 place. No juices, syrups or groceries. `kindOf` in `src/bottle-kind.ts` decides from the name, the broader ingredients and the
-strength. A general entry only counts when it has a picture and nothing more specific is in stock. What the owner said on the stock
+strength. A general entry only counts when nothing more specific is in stock and it has a picture (a wine doesn't need one). What the owner said on the stock
 screen wins (`shelf_picks`). Something we keep a bottle of goes by that bottle: its photo, its kind, its "show it" switch, and it is
-gone when it is finished. When Bar Assistant is down the last copy is used, up to a week old.
+gone when it is finished. A bottle that isn't linked shows next to its ingredient, so link it. When Bar Assistant is down the last copy is used, up to a week old.
 
 #### The key that may change Bar Assistant
 
@@ -637,7 +642,8 @@ token in its database console: `$user->createToken('streeter.cc stock', ['*'])->
 `npx wrangler secret delete BA_SHELF_TOKEN`.
 
 Deploy: apply migration 0019 (three new tables) before the Worker, then the site. The Worker before it runs fine with 0019 and with
-the secret set. Undo the site first, then this Worker: the stock page has nothing to talk to without it.
+the secret set. Undo the site first, then this Worker: the stock page has nothing to talk to without it. After undoing both, bottles that were saved as
+"Non-alcoholic" need a kind the older version knows: `UPDATE bottles SET kind = 'other' WHERE kind = 'zero'`.
 
 ### Stock countdown
 

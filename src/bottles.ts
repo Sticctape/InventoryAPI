@@ -76,6 +76,9 @@ export const onHand = (b: Pick<BottleRow, 'size_ml' | 'level_ml' | 'spares'>) =>
 /** How many to buy to be back at the target. */
 export const shortBy = (b: Pick<BottleRow, 'size_ml' | 'level_ml' | 'spares' | 'target'>) => Math.max(0, (b.target ?? 0) - onHand(b));
 
+/** Made by the shopping list (shopping.ts), and nobody looked at it since. */
+export const untouched = (b: BottleRow) => !b.listed && b.version === 1 && !b.photo && b.brand === b.name;
+
 export const finished = (b: Pick<BottleRow, 'level_ml' | 'spares'>) => b.level_ml === 0 && b.spares === 0;
 
 // `offer` is the change to Bar Assistant's stock worth asking the owner about: 'out' when this was the last
