@@ -18,17 +18,20 @@ with [their own changelog](https://github.com/Sticctape/sticctape.github.io/blob
 ### Added
 
 - **The owner can delete past nights from the stats,** one or many at a time, with everything ordered in them (`POST /stats/nights/delete`). A night that is still open can't be deleted. Tabs stay, and what was already taken off the bottles stays off. ([#52](https://github.com/Sticctape/InventoryAPI/pull/52)) Site half: [58](https://github.com/Sticctape/sticctape.github.io/pull/58). Nothing to set up: no migration, no secret.
-- **`sort=random` in the library.** `GET /cocktails?sort=random&seed=...` shuffles every drink that fits the search and the filters. The same `seed` is the same order, so the pages of one shuffle fit together and each drink comes up once. Without a login it is still the four drinks of the day. ([#50](https://github.com/Sticctape/InventoryAPI/pull/50)) Site half: [56](https://github.com/Sticctape/sticctape.github.io/pull/56). Nothing to set up: no migration, no secret.
-
-### Fixed
-
-- **A deploy keeps the variables that were added in the Cloudflare dashboard** (`keep_vars`). The Spotify Client ID is one, and the next deploy would have deleted it and taken the song off the menu. It takes effect with the next deploy.
 
 ## 2026-12-31
+
+### Added
+
+- **`sort=random` in the library.** `GET /cocktails?sort=random&seed=...` shuffles every drink that fits the search and the filters. The same `seed` is the same order, so the pages of one shuffle fit together and each drink comes up once. Without a login it is still the four drinks of the day. ([#50](https://github.com/Sticctape/InventoryAPI/pull/50)) Site half: [56](https://github.com/Sticctape/sticctape.github.io/pull/56). Nothing to set up: no migration, no secret.
 
 ### Changed
 
 - **The drink that is named after a person is only there for people who sign in.** Without a login its page and its link preview say there is no such drink, as with a drink we don't have. ([#48](https://github.com/Sticctape/InventoryAPI/pull/48)) Nothing to set up: no migration, no secret.
+
+### Fixed
+
+- **A deploy keeps the variables that were added in the Cloudflare dashboard** (`keep_vars`). The Spotify Client ID is one, and the next deploy would have deleted it and taken the song off the menu. Checked with this deploy: both Spotify values are still there. ([#51](https://github.com/Sticctape/InventoryAPI/pull/51))
 
 ## 2026-12-30
 
