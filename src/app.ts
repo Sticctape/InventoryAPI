@@ -22,7 +22,7 @@ import { registerOptionRoutes } from './option-routes';
 import { menuWithOptions } from './options';
 import { registerPartyRoutes } from './party-routes';
 import { registerInventoryRoutes } from './inventory-routes';
-import { drawPreview } from './library-preview';
+import { drawPreview, keptOff } from './library-preview';
 import { registerShoppingRoutes } from './shopping';
 import { nowPlaying, registerSpotifyRoutes } from './spotify';
 import { cocktailPages, registerUnlockRoutes } from './unlocks';
@@ -194,7 +194,7 @@ app.get('/cocktails/:slug', async c => {
   if (!/^[a-z0-9-]{1,120}$/i.test(slug)) return c.json({ error: 'Not found' }, 404);
   const [full, can] = await Promise.all([cocktail(c.env, slug, patient()), canMake(c)]);
   // Bar Assistant finds a drink by its number too, and counting up would list the library to anyone.
-  if (!role(c) && full.slug !== slug) return c.json({ error: 'Not found' }, 404);
+  if (!role(c) && (full.slug !== slug || keptOff(slug))) return c.json({ error: 'Not found' }, 404);
   const data = viewFor(withStock(full, can), role(c));
   cacheFor(c, 300);
   return c.json(data);
