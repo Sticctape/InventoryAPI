@@ -45,7 +45,7 @@ Bump `<ROLE>_TOKEN_VERSION` to sign out everyone with that role.
 | GET | `/me` | anyone | current role |
 | GET | `/bar` | public | `name`, `subtitle`, `description`, `open` |
 | GET | `/menu` | public | tonight's menu: the party or season that is on (see "Seasonal and party menus"), else BA's; each cocktail filtered by role |
-| GET | `/cocktails` | any signed-in role; anyone else gets four drinks, see "The library without a sign-in" | `q`, `ingredient`, `tag`/`glass`/`method`/`collection` (numeric ids), `in_stock=true` (only what we can make right now, see "Off-menu drinks"), `sort`, `page`; 24 per page |
+| GET | `/cocktails` | any signed-in role; anyone else gets four drinks, see "The library without a sign-in" | `q`, `ingredient`, `tag`/`glass`/`method`/`collection` (numeric ids), `in_stock=true` (only what we can make right now, see "Off-menu drinks"), `sort`, `page`; 24 per page. `sort=random`: see "The library at random" |
 | GET | `/cocktails/:slug` | public, by slug only (Bar Assistant's number for a drink works with a login) | filtered by role; spec roles also get `dilution_percentage` from the BA method (batch calculator), as on every route that returns cocktails |
 | GET | `/featured` | public | the drink of the week, or null; see "Drink of the week" |
 | GET | `/song-art/:code` | whoever has the code (signed-in people get it) | cover of the song playing now; see "Now playing" |
@@ -170,7 +170,7 @@ as the login or an error, goes out as `no-store`.
 If Bar Assistant is down, `/menu`, `/bar` and `/cocktails` without parameters fall back to the last good copy in KV (kept for
 7 days). `/bar` only takes the bar's name and blurb from there, so without a copy it still answers, with `name: null`.
 The site's library page always sends `sort`, so there is no such copy for it once somebody is signed in. The four drinks for
-everybody else do have one.
+everybody else do have one, and so does `sort=random` without a search or a filter.
 Reads give up after 6 seconds, and after a time-out the saved copies are used right away for 30 seconds. A library search
 and a drink page have no saved copy, so they get 14 seconds in all, a little less than the 15 the site waits (`BA_TIMING` in `src/ba.ts`).
 
@@ -193,6 +193,20 @@ counts the whole library (`src/library-preview.ts`). Search, filters, `sort` and
   then drops that login and asks to sign in again.
 - `GET /cocktails/:slug` stays open for every other drink, so a link that somebody shares works. So do `/menu` and `/featured`. Bar Assistant
   also finds a drink by its number. Without a login that is a 404, or counting up would list the library.
+
+### The library at random
+
+`GET /cocktails?sort=random&seed=<any text>` shuffles every drink that fits the search and the filters (`src/shuffle.ts`). The site
+makes up a new `seed` for each shuffle and sends it with every page of it.
+
+- The same seed is the same order, so each drink comes up once from the first page to the last. Bar Assistant has a `random` sort of
+  its own, but that one shuffles again for every page.
+- Each drink's place comes from the seed and its own number. A drink that comes or goes in between, or a filter that is switched
+  on, doesn't mix up the others. It does move them up or down a place, so one at the edge of a page can be missed or come twice,
+  as with every other sort.
+- It reads every drink that fits, 100 at a time. Each of those reads is up to 5 of the 50 outside calls, or 3 with a search or a
+  filter. Without either there is a saved copy for when Bar Assistant is down.
+- Without a `seed` every answer is a new shuffle, and it goes out as `no-store`.
 
 ### Off-menu drinks
 
