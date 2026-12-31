@@ -15,6 +15,10 @@ with [their own changelog](https://github.com/Sticctape/sticctape.github.io/blob
 
 ## [Unreleased]
 
+Empty. Everything merged so far is live.
+
+## 2026-12-31
+
 ### Changed
 
 - **The drink that is named after a person is only there for people who sign in.** Without a login its page and its link preview say there is no such drink, as with a drink we don't have. ([#48](https://github.com/Sticctape/InventoryAPI/pull/48)) Nothing to set up: no migration, no secret.
