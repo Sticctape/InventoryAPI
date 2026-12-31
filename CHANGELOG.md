@@ -15,7 +15,9 @@ with [their own changelog](https://github.com/Sticctape/sticctape.github.io/blob
 
 ## [Unreleased]
 
-Empty. Everything merged so far is live.
+### Added
+
+- **The owner can delete past nights from the stats,** one or many at a time, with everything ordered in them (`POST /stats/nights/delete`). A night that is still open can't be deleted. Tabs stay, and what was already taken off the bottles stays off. ([#52](https://github.com/Sticctape/InventoryAPI/pull/52)) Site half: [58](https://github.com/Sticctape/sticctape.github.io/pull/58). Nothing to set up: no migration, no secret.
 
 ## 2026-12-31
 

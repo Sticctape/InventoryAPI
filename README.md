@@ -127,6 +127,7 @@ All POS responses are `Cache-Control: no-store`; errors are `{ error, code, ... 
 | POST | `/menu/86` | staff | `{ slug, out }` per night |
 | POST | `/bar/close` | staff | `{ open_items?: 'cancel'\|'complete' }`; open items and no choice -> 409 `open_items`. No body at all closes and cancels leftovers |
 | GET | `/stats/nights`, `/stats/nights/:id`, `/stats/export.csv?night=<id>` or `?from=&to=` | owner | per-night summary and CSV (formula-injection safe). `night` wins over from/to. `from`/`to` are full ISO instants or `YYYY-MM-DD` (UTC; a bare `to` date includes that whole day); bounds compare against the item's `created_at` |
+| POST | `/stats/nights/delete` | owner | `{ ids }` (1 to 200) -> `{ deleted }`. The nights go with their rounds, drinks, messages, thumbs and 86 list, for good. 409 `night_open` when one of them is still open, and then none is deleted; an id that is gone already is skipped. Tabs stay, and so does what was already taken off the bottles (a drink the stock countdown had not got to yet is never counted). A tab whose only drinks were on those nights counts as not [served](#abuse-limits) again. A guest's history loses the night, and the next rating sync counts without its thumbs |
 
 **Round checks, in order:** same `Idempotency-Key` from the tab within 24 h returns the original round (200), and
 every refusal below re-checks the key first, so a parallel retry gets the round rather than an error (replays never
@@ -499,7 +500,7 @@ shares one IP address. So nothing in this section can stop an order: every round
 queue the moment it is sent, whatever happens to its phone alert.
 
 What a guest cannot fake is being **served**: a bartender (owner or staff) marked one of the tab's drinks Ready
-(`src/served.ts`). It survives an undo, a merge and the night closing. Drinks the system completes by itself do not count.
+(`src/served.ts`). It survives an undo, a merge and the night closing, but not deleting the night. Drinks the system completes by itself do not count.
 Guests the bar has served, friends and staff are not held to the per-IP order limit (`ORDER_IP_LIMITER`) or the per-IP
 creator limit, so nobody else in the house can use those up for them. Their own per-tab limits still apply.
 
