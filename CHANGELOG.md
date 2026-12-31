@@ -17,7 +17,7 @@ with [their own changelog](https://github.com/Sticctape/sticctape.github.io/blob
 
 ### Added
 
-- **The owner can delete past nights from the stats,** one or many at a time, with everything ordered in them (`POST /stats/nights/delete`). A night that is still open can't be deleted. Tabs stay, and what was poured stays off the bottles. Site half: SITE_PR. Nothing to set up: no migration, no secret.
+- **The owner can delete past nights from the stats,** one or many at a time, with everything ordered in them (`POST /stats/nights/delete`). A night that is still open can't be deleted. Tabs stay, and what was poured stays off the bottles. ([#52](https://github.com/Sticctape/InventoryAPI/pull/52)) Site half: [58](https://github.com/Sticctape/sticctape.github.io/pull/58). Nothing to set up: no migration, no secret.
 
 ### Fixed
 
