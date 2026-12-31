@@ -15,14 +15,13 @@ with [their own changelog](https://github.com/Sticctape/sticctape.github.io/blob
 
 ## [Unreleased]
 
-### Added
-
-- **The owner can delete past nights from the stats,** one or many at a time, with everything ordered in them (`POST /stats/nights/delete`). A night that is still open can't be deleted. Tabs stay, and what was already taken off the bottles stays off. ([#52](https://github.com/Sticctape/InventoryAPI/pull/52)) Site half: [58](https://github.com/Sticctape/sticctape.github.io/pull/58). Nothing to set up: no migration, no secret.
+Empty. Everything merged so far is live.
 
 ## 2026-12-31
 
 ### Added
 
+- **The owner can delete past nights from the stats,** one or many at a time, with everything ordered in them (`POST /stats/nights/delete`). A night that is still open can't be deleted. Tabs stay, and what was already taken off the bottles stays off. ([#52](https://github.com/Sticctape/InventoryAPI/pull/52)) Site half: [58](https://github.com/Sticctape/sticctape.github.io/pull/58). Nothing to set up: no migration, no secret.
 - **`sort=random` in the library.** `GET /cocktails?sort=random&seed=...` shuffles every drink that fits the search and the filters. The same `seed` is the same order, so the pages of one shuffle fit together and each drink comes up once. Without a login it is still the four drinks of the day. ([#50](https://github.com/Sticctape/InventoryAPI/pull/50)) Site half: [56](https://github.com/Sticctape/sticctape.github.io/pull/56). Nothing to set up: no migration, no secret.
 
 ### Changed
