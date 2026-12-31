@@ -133,6 +133,21 @@ describe('GET /cocktails/:slug without a login', () => {
     }
     expect((await get('/cocktails/105', await login('cus'))).body.name, 'as before with a login').toBe('Drink 105');
   });
+
+  it('says there is no such drink for the one that is named after a person, until somebody signs in', async () => {
+    bar = [...LIBRARY, drink(501, { slug: 'somebodys-ideal-daiquiri-1', name: 'Somebody\'s Ideal Daiquiri' })];
+    const missing = await get('/cocktails/drink-999');
+    for (const address of ['somebodys-ideal-daiquiri-1', 'Somebodys-Ideal-Daiquiri-1', '501']) {
+      const r = await get(`/cocktails/${address}`);
+      expect([r.status, r.text, r.headers.get('Cache-Control')], address).toEqual([404, missing.text, missing.headers.get('Cache-Control')]);
+    }
+    expect((await get('/cocktails/somebodys-ideal-daiquiri-1', 'nonsense')).status, 'a login that is none').toBe(404);
+    for (const pw of ['cus', 'frd', 'stf', 'own']) {
+      const token = await login(pw);
+      expect((await get('/cocktails/somebodys-ideal-daiquiri-1', token)).body.name, pw).toBe('Somebody\'s Ideal Daiquiri');
+      expect((await get('/cocktails?per_page=100&page=7', token)).body.data.some((c: any) => c.name.startsWith('Somebody')), pw).toBe(true);
+    }
+  });
 });
 
 describe('the draw', () => {
