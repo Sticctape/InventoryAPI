@@ -127,6 +127,7 @@ All POS responses are `Cache-Control: no-store`; errors are `{ error, code, ... 
 | POST | `/menu/86` | staff | `{ slug, out }` per night |
 | POST | `/bar/close` | staff | `{ open_items?: 'cancel'\|'complete' }`; open items and no choice -> 409 `open_items`. No body at all closes and cancels leftovers |
 | GET | `/stats/nights`, `/stats/nights/:id`, `/stats/export.csv?night=<id>` or `?from=&to=` | owner | per-night summary and CSV (formula-injection safe). `night` wins over from/to. `from`/`to` are full ISO instants or `YYYY-MM-DD` (UTC; a bare `to` date includes that whole day); bounds compare against the item's `created_at` |
+| POST | `/stats/nights/delete` | owner | `{ ids }` (1 to 200) -> `{ deleted }`. The nights go with their rounds, drinks, messages, thumbs and 86 list, for good. 409 `night_open` when one of them is still open, and then none is deleted; an id that is gone already is skipped. Tabs stay, and so does what was poured from the bottles. A guest's history loses the night, and the next rating sync counts without its thumbs |
 
 **Round checks, in order:** same `Idempotency-Key` from the tab within 24 h returns the original round (200), and
 every refusal below re-checks the key first, so a parallel retry gets the round rather than an error (replays never

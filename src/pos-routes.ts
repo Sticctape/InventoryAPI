@@ -9,6 +9,7 @@ import { barToday } from './dates';
 import type { AppEnv, Env, Role, Session } from './env';
 import { defer, ip, jsonBody, limited, requireQueueRole, role } from './http';
 import { cocktail, menu, menuCocktails } from './menu';
+import { deleteNights } from './nights';
 import { parseOptions, resolveOptions } from './options';
 import {
   type CustomSpec, type ItemRow, type ItemStatus, type NewItem, type Round, type TransitionError, ITEM_STATUSES, MAX_ITEMS_PER_ROUND, MAX_OPEN_CUSTOM_PER_TAB,
@@ -21,7 +22,7 @@ import { barEvent, emit, ntfyRound, pushItemStatus } from './pos-notify';
 import { buildReceipt } from './receipt';
 import { knownGuest } from './served';
 import { runningLow, stockChanged } from './stock';
-import { exportCsv, nightStats, nightsList, parseBound } from './stats';
+import { NIGHTS_LISTED, exportCsv, nightStats, nightsList, parseBound } from './stats';
 import {
   TAB_NAME_MAX, type TabRow, createTab, deleteTab, forgetKey, getTab, guesser, isPin, isTabCode, isTabKey, issueKey, listTabs,
   mergeTabs, normalizeCode, recoverTab, tabByKey, tabView, touchTab, updateTab,
@@ -714,6 +715,19 @@ export function registerPosRoutes(app: Hono<AppEnv>) {
     if (r instanceof Response) return r;
     const stats = await nightStats(c.env, c.req.param('id'));
     return stats ? ok(c, stats) : fail(c, 404, 'not_found', 'Night not found');
+  });
+
+  // One that is gone already is not an error: two devices, or a second try after the answer got lost.
+  app.post('/stats/nights/delete', async c => {
+    const r = needOwner(c);
+    if (r instanceof Response) return r;
+    const ids = (await jsonBody<any>(c))?.ids;
+    if (!Array.isArray(ids) || !ids.length || ids.length > NIGHTS_LISTED || !ids.every(id => typeof id === 'string' && id.length <= 40)) {
+      return fail(c, 400, 'bad_request', `ids must name 1 to ${NIGHTS_LISTED} nights`);
+    }
+    const open = await currentNight(c.env);
+    if (open && ids.includes(open.id)) return fail(c, 409, 'night_open', 'That night is still open. Close the bar first.');
+    return ok(c, { deleted: await deleteNights(c.env, ids) });
   });
 
   app.get('/stats/export.csv', async c => {

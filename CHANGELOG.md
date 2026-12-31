@@ -15,6 +15,10 @@ with [their own changelog](https://github.com/Sticctape/sticctape.github.io/blob
 
 ## [Unreleased]
 
+### Added
+
+- **The owner can delete past nights from the stats,** one or many at a time, with everything ordered in them (`POST /stats/nights/delete`). A night that is still open can't be deleted. Tabs stay, and what was poured stays off the bottles. Site half: SITE_PR. Nothing to set up: no migration, no secret.
+
 ### Fixed
 
 - **A deploy keeps the variables that were added in the Cloudflare dashboard** (`keep_vars`). The Spotify Client ID is one, and the next deploy would have deleted it and taken the song off the menu. It takes effect with the next deploy.

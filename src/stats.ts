@@ -7,9 +7,11 @@ const NIGHT_SUMMARY = `SELECT b.id, b.opened_at, b.closed_at,
        (SELECT COUNT(DISTINCT r.tab_id) FROM rounds r WHERE r.night_id = b.id) AS tabs
      FROM bar_sessions b`;
 
+export const NIGHTS_LISTED = 200;
+
 export async function nightsList(env: Env) {
   // Nights closed as 'duplicate' (merged by migration 0004) are empty copies: leave them out.
-  return (await env.DB.prepare(`${NIGHT_SUMMARY} WHERE b.closed_reason IS NOT 'duplicate' ORDER BY b.opened_at DESC LIMIT 200`).all<NightSummary>()).results;
+  return (await env.DB.prepare(`${NIGHT_SUMMARY} WHERE b.closed_reason IS NOT 'duplicate' ORDER BY b.opened_at DESC LIMIT ${NIGHTS_LISTED}`).all<NightSummary>()).results;
 }
 
 const MADE = `COALESCE(NULLIF(i.made_name, ''), CASE WHEN i.type = 'custom' THEN 'Custom request' ELSE i.cocktail_name END)`;
