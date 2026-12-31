@@ -3,6 +3,8 @@ import type { DatabaseSync } from 'node:sqlite';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { deleteNights } from '../src/nights';
 import { guestVotes } from '../src/ratings';
+import { tabServed } from '../src/served';
+import { NIGHTS_LISTED } from '../src/stats';
 import { MIN, count, customItem, guest, json, later, night, order, raw, serve, setStatus, useNight } from './night';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -19,8 +21,8 @@ const close = async () => { await json('POST', '/bar/close', { open_items: 'canc
 const open = async () => { await json('POST', '/bar/open', undefined, { token: night.owner }); return tonight(); };
 const remove = (ids: unknown, token = night.owner) => json('POST', '/stats/nights/delete', { ids }, { token });
 
-/** A night with a bit of everything in it. The bar is closed afterwards. */
-async function busyNight(name: string) {
+/** A bit of everything in the night that is open. */
+async function fill(name: string) {
   const id = await tonight();
   const g = await guest(name);
   await serve(g);
@@ -34,8 +36,13 @@ async function busyNight(name: string) {
   raw().prepare(`INSERT INTO orders (id, bar_session_id, session_hash, guest_name, cocktail_slug, cocktail_name, qty, status)
     VALUES (?, ?, 'h', 'Old', 'final-ward-1', 'Final Ward', 1, 'Ready')`).run(`old-${id}`, id);
   raw().prepare("INSERT INTO order_events (order_id, to_status, by_role) VALUES (?, 'Ready', 'staff')").run(`old-${id}`);
-  await close();
   return { id, g };
+}
+/** The same, and the bar is closed afterwards. */
+async function busyNight(name: string) {
+  const filled = await fill(name);
+  await close();
+  return filled;
 }
 
 describe('deleting past nights', () => {
@@ -55,6 +62,9 @@ describe('deleting past nights', () => {
     }
     // The guest's tab stays (it has a Delete of its own), and what was poured is still gone from the bottle.
     expect(sizes()).toMatchObject({ tabs: 2, tab_keys: 2, stock_moves: 2 });
+    // But the bar has not served that tab any more, as far as the abuse limits can tell (README).
+    const tabs = raw().prepare('SELECT id, name FROM tabs ORDER BY name').all() as { id: string; name: string }[];
+    expect(await Promise.all(tabs.map(async t => [t.name, await tabServed(night.env, t.id)]))).toEqual([['Ana', true], ['Test', false]]);
     expect(raw().prepare('PRAGMA foreign_key_check').all()).toEqual([]);
 
     expect((await nights()).map(n => n.id)).toEqual([kept.id]);
@@ -65,12 +75,12 @@ describe('deleting past nights', () => {
     expect(await guestVotes(night.env)).toEqual([{ slug: 'final-ward-1', up: 1, down: 0 }]);
   });
 
-  it('takes many at once, and an id that is gone already is no error', async () => {
+  it('takes many at once, as many as the list shows, and an id that is gone already is no error', async () => {
     const ids = [await tonight()];
     await close();
     for (let i = 0; i < 4; i++) { ids.push(await open()); await close(); }
     const [last, ...rest] = ids.reverse();
-    const r = await remove([...rest, rest[0], 'NOPE']);
+    const r = await remove([...rest, rest[0], ...Array(NIGHTS_LISTED - rest.length - 1).fill('NOPE')]);
     expect(r.status).toBe(200);
     expect(r.body.deleted.sort()).toEqual([...rest].sort());
     expect((await nights()).map(n => n.id)).toEqual([last]);
@@ -79,9 +89,8 @@ describe('deleting past nights', () => {
 
   it('never touches the night that is open, and then deletes none of the others either', async () => {
     const past = await busyNight('Ana');
-    const now = await open();
-    const g = await guest('Mike');
-    await serve(g);
+    await open();
+    const { id: now, g } = await fill('Mike');
     const before = everything();
     expect(await remove([past.id, now])).toMatchObject({ status: 409, body: { code: 'night_open' } });
     expect(await remove([now])).toMatchObject({ status: 409, body: { code: 'night_open' } });
@@ -91,6 +100,7 @@ describe('deleting past nights', () => {
     expect(everything()).toEqual(before);
     // And the evening goes on while an old night is deleted.
     expect((await remove([past.id])).body.deleted).toEqual([past.id]);
+    await json('POST', '/menu/86', { slug: 'final-ward-1', out: false }, { token: night.staff });
     const next = await order(g);
     expect(next.status).toBe(201);
     await setStatus(next.body.round.items[0], 'ready');
@@ -110,7 +120,7 @@ describe('deleting past nights', () => {
     const before = sizes();
     expect((await json('POST', '/stats/nights/delete', { ids: [past.id] })).status).toBe(401);
     for (const token of [night.staff, past.g.token]) expect((await remove([past.id], token)).status).toBe(403);
-    for (const ids of [undefined, null, past.id, [], [1], [null], [[past.id]], ['x'.repeat(41)], Array(201).fill('x')]) {
+    for (const ids of [undefined, null, past.id, [], [1], [null], [[past.id]], ['x'.repeat(41)], Array(NIGHTS_LISTED + 1).fill('x')]) {
       expect(await remove(ids), JSON.stringify(ids)?.slice(0, 40)).toMatchObject({ status: 400, body: { code: 'bad_request' } });
     }
     expect(sizes()).toEqual(before);

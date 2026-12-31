@@ -28,7 +28,8 @@ export async function openBar(env: Env, by: Role) {
 /**
  * Deletes closed nights with everything that was ordered in them, all or nothing. A night never opens again once it is
  * closed, and every statement leaves out one that is open, so an evening in progress can't lose its drinks.
- * Stays as it is: the guests' tabs, and what the drinks took from the bottles (stock_moves), because that was poured.
+ * Stays as it is: the guests' tabs, and what the drinks already took from the bottles (stock_moves), because that was poured.
+ * A tab whose only drinks were on those nights is no longer "served" (src/served.ts), until the bar serves it again.
  * One statement per table however many nights, because D1 allows a free Worker 50 per request.
  */
 export async function deleteNights(env: Env, ids: string[]): Promise<string[]> {

@@ -2,7 +2,7 @@
 //
 // Tabs and logins are free to make, so neither says whether someone is a real guest. This does: only the
 // owner and staff can mark a drink Ready, and the audit log keeps it through undo, a merge and the night
-// closing. Drinks the system completes on its own do not count.
+// closing (deleting the night takes it away). Drinks the system completes on its own do not count.
 import type { Env, Role } from './env';
 
 /** SQL that is true when the tab has been served. `tab` is a column or a numbered parameter, never user text. */
