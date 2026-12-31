@@ -199,12 +199,13 @@ counts the whole library (`src/library-preview.ts`). Search, filters, `sort` and
 `GET /cocktails?sort=random&seed=<any text>` shuffles every drink that fits the search and the filters (`src/shuffle.ts`). The site
 makes up a new `seed` for each shuffle and sends it with every page of it.
 
-- The same seed is the same order, so nothing comes up twice or gets left out from page to page. Bar Assistant has a `random` sort
-  of its own, but that one shuffles again for every page.
+- The same seed is the same order, so each drink comes up once from the first page to the last. Bar Assistant has a `random` sort of
+  its own, but that one shuffles again for every page.
 - Each drink's place comes from the seed and its own number. A drink that comes or goes in between, or a filter that is switched
-  on, doesn't mix up the others.
-- It reads the whole library, one outside call for every 100 cocktails. Without a search or a filter there is a saved copy of that
-  for when Bar Assistant is down.
+  on, doesn't mix up the others. It does move them up or down a place, so one at the edge of a page can be missed or come twice,
+  as with every other sort.
+- It reads every drink that fits, 100 at a time. Each of those reads is up to 5 of the 50 outside calls, or 3 with a search or a
+  filter. Without either there is a saved copy for when Bar Assistant is down.
 - Without a `seed` every answer is a new shuffle, and it goes out as `no-store`.
 
 ### Off-menu drinks
@@ -843,7 +844,8 @@ Set up once:
 
 1. In the [Spotify dashboard](https://developer.spotify.com/dashboard) (needs Premium), create an app with the redirect URI
    `https://streeter.cc/now-playing/` (the first entry of `ALLOWED_ORIGINS` plus `/now-playing/`, exactly).
-2. `npx wrangler secret put SPOTIFY_CLIENT_ID` and `npx wrangler secret put SPOTIFY_CLIENT_SECRET`.
+2. `npx wrangler secret put SPOTIFY_CLIENT_ID` and `npx wrangler secret put SPOTIFY_CLIENT_SECRET`. The Client ID may also be
+   a plain variable from the Cloudflare dashboard: `keep_vars` in `wrangler.toml` makes a deploy leave it there.
 3. Open `/now-playing/` as the owner and press Connect Spotify.
 
 Deploy: apply migration 0014 (it only adds a table) before `npm run deploy`, then the site.

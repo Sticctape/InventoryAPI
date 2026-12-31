@@ -19,6 +19,10 @@ with [their own changelog](https://github.com/Sticctape/sticctape.github.io/blob
 
 - **`sort=random` in the library.** `GET /cocktails?sort=random&seed=...` shuffles every drink that fits the search and the filters. The same `seed` is the same order, so the pages of one shuffle fit together and each drink comes up once. Without a login it is still the four drinks of the day. ([#50](https://github.com/Sticctape/InventoryAPI/pull/50)) Site half: [56](https://github.com/Sticctape/sticctape.github.io/pull/56). Nothing to set up: no migration, no secret.
 
+### Fixed
+
+- **A deploy keeps the variables that were added in the Cloudflare dashboard** (`keep_vars`). The Spotify Client ID is one, and the next deploy would have deleted it and taken the song off the menu. It takes effect with the next deploy.
+
 ## 2026-12-31
 
 ### Changed

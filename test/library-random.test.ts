@@ -92,6 +92,7 @@ describe('GET /cocktails?sort=random', () => {
     expect(slugs(a)).not.toEqual(slugs(b));
     expect(a.headers.get('Cache-Control')).toBe('private, no-store');
     expect((await get('/cocktails?sort=random&seed=abc', token)).headers.get('Cache-Control')).toBe('private, max-age=300');
+    expect((await get('/cocktails?sort=random&seed=abc', await login('frd'))).headers.get('Cache-Control'), 'with recipes').toBe('private, no-store');
   });
 
   it('shuffles only what the search and the filters leave', async () => {
@@ -124,6 +125,7 @@ describe('GET /cocktails?sort=random', () => {
   it('keeps going from the saved copy while Bar Assistant is down', async () => {
     const token = await login('cus');
     const order = await deal(token, 'abc');
+    expect(await deal(token, 'abc', '&q=sour')).toHaveLength(40);
     down = true;
     expect(await deal(token, 'abc')).toEqual(order);
     expect((await get('/cocktails?sort=random&seed=abc&q=sour', token)).status, 'a search has no copy').toBe(502);
