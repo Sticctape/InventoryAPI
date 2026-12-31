@@ -50,9 +50,9 @@ async function pages(env: Env, path: string, opts: BaRead): Promise<any[]> {
 /** Every ingredient, with its place in the tree and whether the bar has it. */
 export const ingredientPages = (env: Env, opts: BaRead = { snapshot: true }) => pages(env, '/ingredients?include=ingredientParts', opts);
 
-/** Every cocktail of the bar. */
-export const cocktailPages = (env: Env, opts: BaRead = { snapshot: true }) =>
-  pages(env, `/cocktails?bar_id=${encodeURIComponent(env.BA_BAR)}&include=${COCKTAIL_INCLUDES}`, opts);
+/** Every cocktail of the bar, or those that match Bar Assistant's own `filter[...]` parameters. */
+export const cocktailPages = (env: Env, opts: BaRead = { snapshot: true }, filters = new URLSearchParams()) =>
+  pages(env, `/cocktails?bar_id=${encodeURIComponent(env.BA_BAR)}&include=${COCKTAIL_INCLUDES}${filters.size ? `&${filters}` : ''}`, opts);
 
 const WINE = /\b(vermouth|wine|sherry|port|porto|champagne|prosecco|cava|madeira|marsala|lillet|quinquina|sake|cremant)\b/;
 const LIQUEUR = /\b(liqueurs?|amar[oi]|aperitivos?|aperitifs?|aperol|campari|becherovka|pimms|schnapps|creme de|curacao|triple sec|chartreuse|falernum)\b/;
