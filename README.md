@@ -830,7 +830,8 @@ Set up once:
 
 1. In the [Spotify dashboard](https://developer.spotify.com/dashboard) (needs Premium), create an app with the redirect URI
    `https://streeter.cc/now-playing/` (the first entry of `ALLOWED_ORIGINS` plus `/now-playing/`, exactly).
-2. `npx wrangler secret put SPOTIFY_CLIENT_ID` and `npx wrangler secret put SPOTIFY_CLIENT_SECRET`.
+2. `npx wrangler secret put SPOTIFY_CLIENT_ID` and `npx wrangler secret put SPOTIFY_CLIENT_SECRET`. The Client ID may also be
+   a plain variable from the Cloudflare dashboard: `keep_vars` in `wrangler.toml` makes a deploy leave it there.
 3. Open `/now-playing/` as the owner and press Connect Spotify.
 
 Deploy: apply migration 0014 (it only adds a table) before `npm run deploy`, then the site.
