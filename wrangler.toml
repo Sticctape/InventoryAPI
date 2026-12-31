@@ -3,6 +3,9 @@
 name = "streeter-api"
 main = "src/index.ts"
 compatibility_date = "2025-12-01"
+# Without this a deploy deletes every variable that was added in the Cloudflare dashboard and isn't listed below.
+# SPOTIFY_CLIENT_ID is one. To remove a variable for good, delete it in the dashboard too.
+keep_vars = true
 
 routes = [
   { pattern = "streeter.cc/api/v2/*", zone_name = "streeter.cc" }

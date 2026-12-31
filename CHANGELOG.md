@@ -15,7 +15,9 @@ with [their own changelog](https://github.com/Sticctape/sticctape.github.io/blob
 
 ## [Unreleased]
 
-Empty. Everything merged so far is live.
+### Fixed
+
+- **A deploy keeps the variables that were added in the Cloudflare dashboard** (`keep_vars`). The Spotify Client ID is one, and the next deploy would have deleted it and taken the song off the menu. It takes effect with the next deploy.
 
 ## 2026-12-31
 
