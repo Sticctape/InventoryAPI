@@ -15,7 +15,9 @@ with [their own changelog](https://github.com/Sticctape/sticctape.github.io/blob
 
 ## [Unreleased]
 
-Empty. Everything merged so far is live.
+### Added
+
+- **`sort=random` in the library.** `GET /cocktails?sort=random&seed=...` shuffles every drink that fits the search and the filters. The same `seed` is the same order, so the pages of one shuffle fit together and each drink comes up once. Without a login it is still the four drinks of the day. ([#50](https://github.com/Sticctape/InventoryAPI/pull/50)) Site half: [56](https://github.com/Sticctape/sticctape.github.io/pull/56). Nothing to set up: no migration, no secret.
 
 ## 2026-12-31
 

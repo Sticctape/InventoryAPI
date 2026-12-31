@@ -27,6 +27,7 @@ import { registerShoppingRoutes } from './shopping';
 import { nowPlaying, registerSpotifyRoutes } from './spotify';
 import { cocktailPages, registerUnlockRoutes } from './unlocks';
 import { withSecurityHeaders } from './security';
+import { shuffle } from './shuffle';
 import { type Cocktail, canSeeSpecs, fromBa, viewFor } from './views';
 import { broadcast, hubStub, queueEvent, vapidKeys } from './notify';
 import { isAllowedPushEndpoint, validKey } from './webpush';
@@ -139,6 +140,18 @@ const LIST_ID_FILTERS: Record<string, string> = {
 };
 const withStock = (x: Cocktail, can: Awaited<ReturnType<typeof canMake>>): Cocktail => ({ ...x, in_stock: can ? can.has(x.slug) : x.in_stock });
 const SORTS = new Set(['name', '-name', 'created_at', '-created_at', 'abv', '-abv', 'average_rating', '-average_rating']);
+const PER_PAGE = 24;
+
+/**
+ * One page of the shuffled library, in the shape Bar Assistant sends a page. Its own `random` shuffles again for every page, so
+ * drinks would come up twice or never. Without filters it is the same read as the visitors' four, with a saved copy for an outage.
+ */
+async function shuffledPage(env: Env, filters: URLSearchParams, seed: string, page: number) {
+  const all = await shuffle(await cocktailPages(env, filters.size ? { signal: patient() } : { snapshot: true }, filters), seed);
+  const last = Math.max(1, Math.ceil(all.length / PER_PAGE));
+  const at = Math.min(page, last);
+  return { data: all.slice((at - 1) * PER_PAGE, at * PER_PAGE), meta: { current_page: at, last_page: last, total: all.length } };
+}
 
 /** Whatever was asked for, so a search or a page number can't get at the rest either. `total` is the whole library. */
 async function signedOutLibrary(c: Context<AppEnv>) {
@@ -154,7 +167,7 @@ app.get('/cocktails', async c => {
   // A login that has ended is told so: four random drinks would look like the answer to a search.
   if (!who && extractToken(c.req.raw)) return fail(c, 401, 'login_required', 'Sign in first');
   if (!who) return signedOutLibrary(c);
-  const params = new URLSearchParams({ bar_id: c.env.BA_BAR, include: COCKTAIL_INCLUDES, per_page: '24' });
+  const params = new URLSearchParams({ bar_id: c.env.BA_BAR, include: COCKTAIL_INCLUDES, per_page: String(PER_PAGE) });
   for (const [ours, theirs] of Object.entries(LIST_FILTERS)) {
     const v = c.req.query(ours);
     if (v) params.set(theirs, v.slice(0, 80));
@@ -171,14 +184,20 @@ app.get('/cocktails', async c => {
   }
   const sort = c.req.query('sort');
   if (sort && SORTS.has(sort)) params.set('sort', sort);
-  const page = Number.parseInt(c.req.query('page') ?? '1', 10);
-  params.set('page', String(Number.isFinite(page) && page > 0 ? Math.min(page, 500) : 1));
+  const asked = Number.parseInt(c.req.query('page') ?? '1', 10);
+  const page = Number.isFinite(asked) && asked > 0 ? Math.min(asked, 500) : 1;
+  params.set('page', String(page));
+  // The site makes up a new `seed` for every shuffle and sends it along for each page of it. Without one, every answer is a new shuffle.
+  const seed = c.req.query('seed')?.slice(0, 80);
 
-  const isDefault = [...params.keys()].length === 4 && params.get('page') === '1';
+  const isDefault = [...params.keys()].length === 4 && page === 1;
   const [raw, can] = await Promise.all([
-    baGet<any>(c.env, `/cocktails?${params}`, isDefault ? { snapshot: true } : { signal: patient() }), making,
+    sort === 'random'
+      ? shuffledPage(c.env, new URLSearchParams([...params].filter(([key]) => key.startsWith('filter['))), seed || crypto.randomUUID(), page)
+      : baGet<any>(c.env, `/cocktails?${params}`, isDefault ? { snapshot: true } : { signal: patient() }),
+    making,
   ]);
-  c.header('Cache-Control', canSeeSpecs(who) ? 'private, no-store' : 'private, max-age=300');
+  c.header('Cache-Control', canSeeSpecs(who) || (sort === 'random' && !seed) ? 'private, no-store' : 'private, max-age=300');
   return c.json({
     data: (raw.data ?? []).map((x: any) => viewFor(withStock(fromBa(x), can), who)),
     meta: {
