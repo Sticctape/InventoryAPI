@@ -17,11 +17,11 @@ with [their own changelog](https://github.com/Sticctape/sticctape.github.io/blob
 
 ### Added
 
-- **A receipt for the whole party.** `GET /stats/nights/:id/receipt` (owner) has every drink of a night on one receipt, who had how many, and what it all cost to pour.
+- **A receipt for the whole party.** `GET /stats/nights/:id/receipt` (owner) has every drink of a night on one receipt, who had how many, and what it all cost to pour. ([#55](https://github.com/Sticctape/InventoryAPI/pull/55)) Site half: [61](https://github.com/Sticctape/sticctape.github.io/pull/61).
 
 ### Changed
 
-- **Receipts have real prices.** A drink costs about five times what its pour costs, from what was paid for the bottles, else the price saved in Bar Assistant, else what such a bottle usually costs. Before, the prices were made up from the drink's name. Customs are still $18, and the total is still $0.00. See "Receipts" in the README. Nothing to set up: no migration, no secret.
+- **Receipts have real prices.** A drink costs about five times what its pour costs, from what was paid for the bottles, else the price saved in Bar Assistant, else what such a bottle usually costs. Before, the prices were made up from the drink's name. Customs are still $18, and the total is still $0.00. See "Receipts" in the README. ([#55](https://github.com/Sticctape/InventoryAPI/pull/55)) Site half: [61](https://github.com/Sticctape/sticctape.github.io/pull/61). Nothing to set up: no migration, no secret.
 
 ## 2026-12-31
 
