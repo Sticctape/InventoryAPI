@@ -5,7 +5,6 @@ import { b64url } from '../src/auth';
 import { runPosCron, runScheduled, POS_CRON } from '../src/cron';
 import { STAFF_TRANSITIONS, type ItemStatus, applyStatus, reopens, staffTransitionError } from '../src/pos';
 import { BAR_CLOSED_PUSH, customSummary, itemPushPayload } from '../src/pos-notify';
-import { fakePrice } from '../src/receipt';
 import { openBar as openBarRow } from '../src/nights';
 import { csvCell, parseBound } from '../src/stats';
 import { PIN_ITERATIONS, TAB_CODE_ALPHABET, pinHash, pinIterations } from '../src/tabs';
@@ -804,9 +803,7 @@ describe('receipt', () => {
     for (const i of items.slice(0, 3)) setItem(i.id, { status: 'completed' });
     setItem(items[3].id, { status: 'completed', made_name: 'Smoky riff' });
     const r = (await json('GET', '/tabs/me/receipt', undefined, { token: guest, tab: key })).body;
-    const p = fakePrice('Final Ward');
-    expect(p).toBeGreaterThanOrEqual(11);
-    expect(p).toBeLessThanOrEqual(16);
+    const p = 15; // five times what 23 ml of rye and of Chartreuse usually cost (test/receipt.test.ts)
     expect(r.lines).toEqual([
       { name: 'Final Ward', for_name: null, qty: 2, price: p },
       { name: 'Final Ward', for_name: 'Sue', qty: 1, price: p },

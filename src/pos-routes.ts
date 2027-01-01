@@ -19,7 +19,7 @@ import {
   setEightySix, setOffMenu, setPaused, setPriority, staffTransitionError, updateItemFields,
 } from './pos';
 import { barEvent, emit, ntfyRound, pushItemStatus } from './pos-notify';
-import { buildReceipt } from './receipt';
+import { buildPartyReceipt, buildReceipt } from './receipt';
 import { knownGuest } from './served';
 import { runningLow, stockChanged } from './stock';
 import { NIGHTS_LISTED, exportCsv, nightStats, nightsList, parseBound } from './stats';
@@ -715,6 +715,13 @@ export function registerPosRoutes(app: Hono<AppEnv>) {
     if (r instanceof Response) return r;
     const stats = await nightStats(c.env, c.req.param('id'));
     return stats ? ok(c, stats) : fail(c, 404, 'not_found', 'Night not found');
+  });
+
+  app.get('/stats/nights/:id/receipt', async c => {
+    const r = needOwner(c);
+    if (r instanceof Response) return r;
+    const receipt = await buildPartyReceipt(c.env, c.req.param('id'));
+    return receipt ? ok(c, receipt) : fail(c, 404, 'not_found', 'Night not found');
   });
 
   // One that is gone already is not an error: two devices, or a second try after the answer got lost.

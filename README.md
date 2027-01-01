@@ -106,7 +106,7 @@ All POS responses are `Cache-Control: no-store`; errors are `{ error, code, ... 
 | GET / PATCH | `/tabs/me` | [tab] | PATCH `{ name?, pin?: "1234" \| null }`; setting a PIN is limited per tab (`PIN_LIMITER`) |
 | POST | `/tabs/recover` | signed in | `{ code, pin }` -> new key; 401 `bad_pin`; too many wrong PINs -> 429 `locked` (the message says for how long; see "Abuse limits"); `ORDER_LIMITER` per login and `PIN_LIMITER` per IP |
 | POST | `/tabs/me/forget` | [tab] | optional `{ endpoint }`; drops this device's key, that push subscription, and the tab's subscriptions made by this login |
-| GET | `/tabs/me/receipt?night=<id>\|all` | [tab] | joke receipt, always $0.00 due |
+| GET | `/tabs/me/receipt?night=<id>\|all` | [tab] | joke receipt, always $0.00 due; see [Receipts](#receipts) |
 | GET | `/tabs?q=` | owner | last 200 tabs by activity |
 | PATCH / DELETE | `/tabs/:id` | owner | `{ name?, banned? }`; DELETE removes the tab and all its history |
 | POST | `/tabs/:id/merge` | owner | `{ into }` moves rounds, keys and push subscriptions, deletes the source |
@@ -127,6 +127,7 @@ All POS responses are `Cache-Control: no-store`; errors are `{ error, code, ... 
 | POST | `/menu/86` | staff | `{ slug, out }` per night |
 | POST | `/bar/close` | staff | `{ open_items?: 'cancel'\|'complete' }`; open items and no choice -> 409 `open_items`. No body at all closes and cancels leftovers |
 | GET | `/stats/nights`, `/stats/nights/:id`, `/stats/export.csv?night=<id>` or `?from=&to=` | owner | per-night summary and CSV (formula-injection safe). `night` wins over from/to. `from`/`to` are full ISO instants or `YYYY-MM-DD` (UTC; a bare `to` date includes that whole day); bounds compare against the item's `created_at` |
+| GET | `/stats/nights/:id/receipt` | owner | the whole party on one [receipt](#receipts), with what it cost to pour |
 | POST | `/stats/nights/delete` | owner | `{ ids }` (1 to 200) -> `{ deleted }`. The nights go with their rounds, drinks, messages, thumbs and 86 list, for good. 409 `night_open` when one of them is still open, and then none is deleted; an id that is gone already is skipped. Tabs stay, and so does what was already taken off the bottles (a drink the stock countdown had not got to yet is never counted). A tab whose only drinks were on those nights counts as not [served](#abuse-limits) again. A guest's history loses the night, and the next rating sync counts without its thumbs |
 
 **Round checks, in order:** same `Idempotency-Key` from the tab within 24 h returns the original round (200), and
@@ -631,6 +632,27 @@ down and the drink is a new choice; dates and text can still be changed).
 - **Drink deleted from the bar:** the spot is empty and the owner's list says why. Out of stock only warns the owner.
 
 Deploy: apply migration 0011 (it only adds a table) before `npm run deploy`, then deploy the site.
+
+## Receipts
+
+Nobody pays, but the prices are what a bar would ask: the cost of the pour times five, in whole dollars, and at least $6.
+`POUR_SHARE` and `LOWEST_PRICE` in `src/pour-cost.ts` set that. A price on Bar Assistant's own menu wins. A custom request
+is always $18, and a drink nobody knows the recipe of has a made-up price between $11 and $16 that stays the same.
+
+The cost of a pour is the recipe's amounts at the price per milliliter of each bottle, from the first of these that there is:
+
+1. **What was paid** (`price_cents` of a [bottle](#bottles) linked to that ingredient).
+2. **The price saved in Bar Assistant** on the ingredient, in US dollars. It is read along with the stock.
+3. **A guess** from what such a bottle usually costs (the tables in `src/pour-cost.ts`).
+
+A recipe that calls for "bourbon" counts the cheapest bourbon that has a price. Juice, syrup and eggs are always guesses.
+
+`GET /tabs/me/receipt` is one guest's drinks. `GET /stats/nights/:id/receipt` is everybody's: `{ night, lines: [{ name, qty,
+price, cost }], tabs: [{ name, qty, total }], subtotal, ..., cost: { total, unknown, paid, listed, guessed } }`. Both use the same prices, so
+the tabs add up to the party. `cost` is what it took to pour: only the owner ever gets one. The last three name the bottles by
+where their price came from, and `unknown` counts the drinks without a recipe.
+
+Prices are worked out when somebody looks, so a new bottle price also changes the receipts of past nights.
 
 ## Bottles
 
