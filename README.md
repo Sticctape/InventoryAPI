@@ -645,12 +645,14 @@ The cost of a pour is the recipe's amounts at the price per milliliter of each b
 2. **The price saved in Bar Assistant** on the ingredient, in US dollars. It is read along with the stock.
 3. **A guess** from what such a bottle usually costs (the tables in `src/pour-cost.ts`).
 
-A recipe that calls for "bourbon" counts the cheapest bourbon that has a price. Juice, syrup and eggs are always guesses.
+A recipe that calls for "bourbon" counts the cheapest bourbon that has a price. Juice and syrup without a price are a guess too,
+and so is everything counted by the piece, such as an egg. Ice is free.
 
 `GET /tabs/me/receipt` is one guest's drinks. `GET /stats/nights/:id/receipt` is everybody's: `{ night, lines: [{ name, qty,
 price, cost }], tabs: [{ name, qty, total }], subtotal, ..., cost: { total, unknown, paid, listed, guessed } }`. Both use the same prices, so
 the tabs add up to the party. `cost` is what it took to pour: only the owner ever gets one. The last three name the bottles by
-where their price came from, and `unknown` counts the drinks without a recipe.
+where their price came from, and `unknown` counts the drinks without a recipe. In `tabs`, all tabs of one name that were opened on a
+kiosk are one guest, and guests with the same name on their own phones get their tab's code behind it.
 
 Prices are worked out when somebody looks, so a new bottle price also changes the receipts of past nights.
 

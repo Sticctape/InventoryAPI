@@ -31,8 +31,6 @@ const FOOTERS = [
   'Hydrate. The water is free too.',
   'Ice: locally sourced from the freezer.',
 ];
-
-
 const PARTY_FOOTERS = [
   'The bartender would like to sit down now.',
   'Last call was more of a suggestion.',
@@ -108,7 +106,8 @@ export async function buildReceipt(env: Env, tab: Tab, night: { id: string; open
   };
 }
 
-interface PartyLine extends Omit<ReceiptLine, 'for_name'> { cost: number | null } // what all of these took to pour
+/** `cost`: what all of these took to pour, null when that isn't known for every one of them. */
+interface PartyLine extends Omit<ReceiptLine, 'for_name'> { cost: number | null }
 
 /** Everybody's drinks of one night on one receipt, with what they cost to pour. For the owner. Null when there is no such night. */
 export async function buildPartyReceipt(env: Env, nightId: string) {
@@ -117,36 +116,38 @@ export async function buildPartyReceipt(env: Env, nightId: string) {
   if (!night) return null;
   const [{ results: items }, priced] = await Promise.all([
     env.DB.prepare(
-      `SELECT i.*, t.name AS tab_name FROM items i LEFT JOIN tabs t ON t.id = i.tab_id WHERE i.night_id = ? AND i.status = 'completed' ORDER BY i.created_at, i.position`,
-    ).bind(nightId).all<ItemRow & { tab_name: string | null }>(),
+      `SELECT i.*, t.name AS tab_name, t.code AS tab_code, t.kiosk FROM items i LEFT JOIN tabs t ON t.id = i.tab_id WHERE i.night_id = ? AND i.status = 'completed' ORDER BY i.created_at, i.position`,
+    ).bind(nightId).all<ItemRow & { tab_name: string | null; tab_code: string | null; kiosk: number | null }>(),
     priceList(env, 60_000),
   ]);
   const lines = new Map<string, PartyLine>();
-  const tabs = new Map<string, { name: string; qty: number; total: number }>();
+  const tabs = new Map<string, { name: string; code: string | null; qty: number; total: number }>();
   const from = new Map<string, PriceFrom>();
   let cost = 0;
   let unknown = 0;
   for (const i of items) {
     const { name, price, pour } = priced(i);
-    const line = addTo(lines, [name, price], { name, qty: 0, price, cost: null });
+    const line = addTo(lines, [name, price], { name, qty: 0, price, cost: 0 });
+    line.cost = pour && line.cost !== null ? line.cost + pour.cost : null;
     if (pour) {
-      line.cost = (line.cost ?? 0) + pour.cost;
       cost += pour.cost;
       for (const [bottle, source] of pour.bottles) from.set(bottle, source);
     } else {
       unknown++;
     }
-    // Somebody who ordered on a kiosk three times has three tabs, and is one guest.
+    // Somebody who ordered on a kiosk three times has three tabs, and is one guest. Two phones are two guests, whatever their names.
     const who = i.tab_name?.trim() || 'Somebody';
-    addTo(tabs, [who.toLowerCase()], { name: who, qty: 0, total: 0 }).total += price;
+    const phone = i.tab_code && !i.kiosk ? i.tab_code : null;
+    addTo(tabs, [phone ?? who.toLowerCase(), !!phone], { name: who, code: phone, qty: 0, total: 0 }).total += price;
   }
+  const namesakes = (name: string) => [...tabs.values()].filter(t => t.name.toLowerCase() === name.toLowerCase()).length;
   const most = (a: { qty: number; name: string }, b: { qty: number; name: string }) => b.qty - a.qty || a.name.localeCompare(b.name, 'en');
   const all = [...lines.values()].map(l => ({ ...l, cost: l.cost === null ? null : round2(l.cost) })).sort(most);
   const named = (source: PriceFrom) => [...from].filter(([, s]) => s === source).map(([name]) => name).sort((a, b) => a.localeCompare(b, 'en'));
   return {
     night,
     lines: all,
-    tabs: [...tabs.values()].sort(most),
+    tabs: [...tabs.values()].map(({ name, code, qty, total }) => ({ name: code && namesakes(name) > 1 ? `${name} #${code}` : name, qty, total })).sort(most),
     ...sums(all),
     footer: [
       '$0.00 DUE - paid in friendship',

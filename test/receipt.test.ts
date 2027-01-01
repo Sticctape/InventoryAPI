@@ -15,7 +15,7 @@ describe('what a pour costs', () => {
     [1, 'Agave', [], 0], [2, 'Mezcal', [1], 40], [3, 'Tequila', [1, 2], 40], [4, 'Casa Uno Blanco Tequila', [1, 2, 3], 40],
     [5, 'Whiskey', [], 40], [6, 'Bourbon Whiskey', [5], 40], [7, 'Old Barn Bourbon', [5, 6], 45], [8, 'Hilltop Bourbon', [5, 6], 50, 0.03],
     [9, 'Green Chartreuse', [], 55], [10, 'Pine Genepy Liqueur', [9], 40], [11, 'Lemon juice', [], 0], [12, 'Egg', [], 0], [13, 'Aromatic Bitters', [], 44],
-    [14, 'Gin', [], 40], [15, 'Coast Gin', [14], 42, 0.05],
+    [14, 'Gin', [], 40], [15, 'Coast Gin', [14], 42, 0.05], [16, 'Coffee beans', [], 0], [17, 'Crushed ice', [], 0], [18, 'Champagne', [], 12], [19, 'Lemon peel', [], 0],
   ];
   const names = new Map(TREE.map(([id, name]) => [id, name]));
   const ingredients: BaIngredient[] = TREE.map(([id, name, up, abv, price]) => ({
@@ -40,6 +40,7 @@ describe('what a pour costs', () => {
   it('counts the cheapest bottle we have for "bourbon", but never a cheaper one for a drink that names its bottle', () => {
     expect(cost([line(6, 60)], [paid(7, 3000), paid(7, 2250), paid(8, 6000)])).toEqual({ cost: 1.8, bottles: { 'Bourbon Whiskey': 'paid' } });
     expect(cost([line(14, 60)])).toEqual({ cost: 3, bottles: { Gin: 'listed' } });
+    expect(cost([line(5, 60)], [paid(7, 1500)])).toEqual({ cost: 1.2, bottles: { Whiskey: 'paid' } }); // a bourbon is a whiskey
     expect(cost([line(9, 30)], [paid(10, 750)]).bottles).toEqual({ 'Green Chartreuse': 'guessed' });
   });
 
@@ -54,6 +55,15 @@ describe('what a pour costs', () => {
     expect(cost([line(13, 2, 'dashes')])).toEqual({ cost: 0.16, bottles: { 'Aromatic Bitters': 'guessed' } });
     expect(cost([line(12, 1, 'whole'), line(11, 20)])).toEqual({ cost: 0.7, bottles: {} }); // groceries are no bottles
     expect(cost([{ amount: 1, units: 'oz' }])).toEqual({ cost: 0, bottles: {} });
+    expect(cost([line(12, 1, 'whole'), line(16, 3, 'whole'), line(19, 1, 'piece')]).cost).toBe(0.6); // a bean is no egg
+    expect(cost([line(7, 60), line(17, 2, 'cups')], bottle).cost).toBe(2.4); // ice is free, and doesn't make a punch of it
+  });
+
+  it('still counts a bottle whose amount is not a measure', () => {
+    for (const [units, costs] of [['part', 1.8], ['float', 0.9], ['to top', 3.6], ['topped', 3.6], ['splash', 0.9]] as const) {
+      expect(cost([line(18, 1, units)]), units).toEqual({ cost: costs, bottles: { Champagne: 'guessed' } });
+    }
+    expect(cost([line(7, 250), line(18, 1, 'bottle')], [paid(7, 3000)]).cost).toBe(6.6); // a punch: 55 for a liter, and a glass is 120 ml
   });
 
   it('pours the base the guest picked instead', () => {
@@ -134,12 +144,29 @@ describe('the receipts', () => {
     const named = (await party()).body;
     expect(named.lines[1]).toEqual({ name: "Final Ward + bartender's ego surcharge", qty: 1, price: 18, cost: 3.01 });
     expect(named.cost).toMatchObject({ total: 12.02, unknown: 0 });
+
+    // The same name on a custom nobody has a recipe for: one line, and no cost that would only be half of it.
+    const [other] = await serveAll(ana, [customItem]);
+    raw().prepare("UPDATE items SET made_name = 'Final Ward' WHERE id = ?").run(other.id);
+    const both = (await party()).body;
+    expect(both.lines[1]).toEqual({ name: "Final Ward + bartender's ego surcharge", qty: 2, price: 18, cost: null });
+    expect(both.cost).toMatchObject({ total: 12.02, unknown: 1 });
   });
 
-  it('counts somebody who ordered on a kiosk more than once as one guest', async () => {
-    await serveAll(await guest('Dee'), [menuItem]);
-    await serveAll(await guest('dee '), [menuItem, menuItem]);
-    expect((await party()).body.tabs).toEqual([{ name: 'Dee', qty: 3, total: 45 }]);
+  it('takes the tabs somebody opened on a kiosk for one guest, and two phones for two', async () => {
+    const served = async (name: string, items: unknown[], kiosk = 0) => {
+      const g = await guest(name);
+      raw().prepare('UPDATE tabs SET kiosk = ? WHERE id = ?').run(kiosk, g.id);
+      await serveAll(g, items);
+      return g.code;
+    };
+    await served('Dee', [menuItem], 1);
+    await served('dee', [menuItem, menuItem], 1);
+    const one = await served('Sam', [menuItem, menuItem]);
+    const two = await served('Sam', [menuItem]);
+    const r = (await party()).body;
+    expect(r.tabs).toEqual([{ name: 'Dee', qty: 3, total: 45 }, { name: `Sam #${one}`, qty: 2, total: 30 }, { name: `Sam #${two}`, qty: 1, total: 15 }]);
+    expect(r.footer[1]).toBe('6 drinks enjoyed by 3 guests');
   });
 
   it('follows a price saved in Bar Assistant, whatever size it is for, and a bottle of ours before that', async () => {

@@ -33,14 +33,19 @@ const BY_KIND: Record<Kind, number> = {
   bourbon: 32, rye: 32, scotch: 48, whiskey: 35, gin: 28, vodka: 20, rum: 26, tequila: 32, mezcal: 40, brandy: 38,
   liqueur: 34, amaro: 32, fortified: 20, bitters: 75 /* 12 for the usual 4 oz */, zero: 30, other: 25,
 };
+/** What a recipe that only says "whiskey" takes. */
+const WHISKEYS = new Set<Kind | null>(['bourbon', 'rye', 'scotch']);
 /** The same for one milliliter of anything that doesn't come in a bottle: juice, syrup, cream. */
 const GROCERIES: [RegExp, number][] = [
   [/\b(lemon|lime) juice\b/, 0.015], [/\b(soda|tonic|water|sprite|cola|ginger (ale|beer))\b(?! syrup)/, 0.003], [/\bextract\b/, 0.15], [/^/, 0.01],
 ];
-const PIECE = 0.4; // an egg, a lemon
+/** One of something counted by the piece: an egg or a lemon, else a coffee bean, a berry or a leaf. */
+const pieceCost = (text: string) => (/\b(eggs?|lemons?|limes?|oranges?|grapefruits?|apples?|pears?|peach(es)?|bananas?)\b(?!.*\b(peels?|twists?|wheels?|wedges?|slices?|zest|lea(f|ves))\b)/.test(text) ? 0.4 : 0.05);
 
-// What pourMl() leaves out because it is too little to count off a bottle still costs something.
-const SPLASHES: [RegExp, number][] = [[/^dash/, 0.8], [/^drop/, 0.05], [/^spr(ay|itz)/, 0.2], [/^rinse/, 5], [/^splash/, 15], [/^top/, 60]];
+// Units that pourMl() leaves out, because they are too little to count off a bottle or say too little, still cost something.
+const SPLASHES: [RegExp, number][] = [
+  [/^dash/, 0.8], [/^drop/, 0.05], [/^spr(ay|itz)/, 0.2], [/^rinse/, 5], [/^(splash|float)/, 15], [/^parts?$/, 30], [/^(to )?top/, 60], [/^bottles?$/, 750],
+];
 const splashMl = (amount: unknown, units: string) =>
   (typeof amount === 'number' && amount > 0 ? amount * (SPLASHES.find(([re]) => re.test(units))?.[1] ?? 0) : 0);
 
@@ -63,6 +68,7 @@ export interface PourCost {
 /** Gives the cost of a Bar Assistant recipe, with the prices we know built in. */
 export function pourCoster(ingredients: BaIngredient[], bottles: PaidBottle[]) {
   const known = new Map(ingredients.map(i => [i.id, i]));
+  const isA = (kind: Kind | null, general: Kind | null | undefined) => kind === general || (general === 'whiskey' && WHISKEYS.has(kind));
   // Dollars per milliliter: of that very ingredient, and of the cheapest bottle under it.
   const prices = { paid: new Map<number, number>(), listed: new Map<number, number>(), paidUnder: new Map<number, number>(), listedUnder: new Map<number, number>() };
   const cheapest = (m: Map<number, number>, id: number, each: number) => m.set(id, Math.min(m.get(id) ?? Infinity, each));
@@ -70,7 +76,7 @@ export function pourCoster(ingredients: BaIngredient[], bottles: PaidBottle[]) {
     cheapest(prices[from], id, each);
     const i = known.get(id);
     // Of the same kind only: Bar Assistant may have every tequila under mezcal.
-    for (const up of i?.up ?? []) if (known.get(up)?.kind === i!.kind) cheapest(prices[`${from}Under`], up, each);
+    for (const up of i?.up ?? []) if (isA(i!.kind, known.get(up)?.kind)) cheapest(prices[`${from}Under`], up, each);
   };
   for (const b of bottles) if (b.ingredient_id && b.price_cents && b.size_ml) add('paid', b.ingredient_id, b.price_cents / 100 / b.size_ml);
   for (const i of ingredients) if (i.price) add('listed', i.id, i.price);
@@ -98,7 +104,9 @@ export function pourCoster(ingredients: BaIngredient[], bottles: PaidBottle[]) {
       const from = swap && line.ingredient.name === swap.from ? swap : line.ingredient;
       const name = String(from.name);
       const units = String(line.units ?? '').trim().toLowerCase();
-      if (/^(whole|pieces?)$/.test(units)) { cost += PIECE * (Number(line.amount) || 1); continue; }
+      const text = plain(name);
+      if (/\bice\b(?! (cream|wine))/.test(text)) continue;
+      if (/^(whole|pieces?)$/.test(units)) { cost += pieceCost(text) * (Number(line.amount) || 1); continue; }
       const ml = pourMl(line.amount, line.units) || splashMl(line.amount, units);
       if (!ml) continue; // a pinch, a rim, a wheel
       const price = priceOf(Number(from.id), name);
@@ -130,6 +138,7 @@ export async function servedCosts(env: Env, freshMs: number): Promise<(i: ItemRo
     const slug = servedSlug(i);
     const recipe = slug && bySlug.get(slug);
     if (!recipe?.ingredients?.length) return null;
-    return costOf(recipe, slug === i.cocktail_slug ? parseStored(i.options)?.swap ?? null : null);
+    const pour = costOf(recipe, slug === i.cocktail_slug ? parseStored(i.options)?.swap ?? null : null);
+    return pour.cost ? pour : null; // not one amount we can read says as little as no recipe
   };
 }
