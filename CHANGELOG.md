@@ -15,6 +15,10 @@ with [their own changelog](https://github.com/Sticctape/sticctape.github.io/blob
 
 ## [Unreleased]
 
+Empty. Everything merged so far is live.
+
+## 2027-01-02
+
 ### Added
 
 - **A receipt for the whole party.** `GET /stats/nights/:id/receipt` (owner) has every drink of a night on one receipt, who had how many, and what it all cost to pour. ([#55](https://github.com/Sticctape/InventoryAPI/pull/55)) Site half: [61](https://github.com/Sticctape/sticctape.github.io/pull/61).
