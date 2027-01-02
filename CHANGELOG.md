@@ -15,7 +15,9 @@ with [their own changelog](https://github.com/Sticctape/sticctape.github.io/blob
 
 ## [Unreleased]
 
-Empty. Everything merged so far is live.
+### Added
+
+- **One sign-in code can be kept for good.** The code on the handmade wooden menu from New Year's Eve keeps signing guests in after a new code or a new guest password, because that menu can't be printed again. The owner has a switch for just that code (`POST /guest-link { keepsake }`). Only a hash of it is stored. ([#57](https://github.com/Sticctape/InventoryAPI/pull/57)) Site half: [63](https://github.com/Sticctape/sticctape.github.io/pull/63). Comes with: a row in the table `settings`, written by hand. No migration, no secret.
 
 ## 2027-01-02
 

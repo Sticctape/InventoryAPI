@@ -1,4 +1,5 @@
 // The code in the QR codes: it signs a guest in and nothing more, and the owner can take it back.
+import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { json, later, login, MIN, night, raw, useNight } from './night';
 
@@ -132,5 +133,78 @@ describe('taking it back', () => {
   it('refuses a change it does not understand', async () => {
     for (const body of [undefined, {}, { on: 'yes' }, { renew: 1 }]) expect((await change(body)).status).toBe(400);
     expect((await link()).on).toBe(true);
+  });
+});
+
+// One code is cut into a wooden menu, which can't be printed again.
+describe('the code that is kept', () => {
+  /** What the README says to do: keep today's code, and give the cards from now on another one. */
+  async function keep() {
+    const wooden = (await link()).code!;
+    raw().prepare("INSERT INTO settings (key, value, updated_at) VALUES ('guest_link_keepsake', ?, '2027-01-02')").run(createHash('sha256').update(wooden).digest('hex'));
+    const cards = (await change({ renew: true })).body.code as string;
+    expect(cards).not.toBe(wooden);
+    return { wooden, cards };
+  }
+
+  it('survives a new code, a new guest password and a new JWT_SECRET, and makes guests like any other', async () => {
+    const { wooden, cards } = await keep();
+    expect(await scan(wooden)).toMatchObject({ status: 200, body: { role: 'customer' } });
+    expect((await scan(cards)).status).toBe(200);
+    await change({ renew: true });
+    night.env.CUSTOMER_PASSWORD = 'new';
+    expect(await scan(cards)).toMatchObject(refused);
+    expect((await scan(wooden)).status).toBe(200);
+    night.env.JWT_SECRET = 'another-secret-another-secret-another';
+    const r = await scan(wooden);
+    expect((await json('GET', '/me', undefined, { token: r.body.token })).body).toEqual({ role: 'customer' });
+  });
+
+  it('has a switch of its own, which leaves the cards alone', async () => {
+    const { wooden, cards } = await keep();
+    expect(await link()).toEqual({ on: true, code: cards, keepsake: true });
+    expect((await change({ keepsake: false })).body).toEqual({ on: true, code: cards, keepsake: false });
+    expect(await scan(wooden)).toMatchObject(refused);
+    expect((await scan(cards)).status).toBe(200);
+    await change({ renew: true });
+    expect(await scan(wooden), 'a new code does not bring it back').toMatchObject(refused);
+    expect((await change({ keepsake: true })).body).toMatchObject({ on: true, keepsake: true });
+    expect((await scan(wooden)).status).toBe(200);
+  });
+
+  it('is off while scanning is off for everybody, and then goes back to what it was', async () => {
+    const { wooden, cards } = await keep();
+    expect((await change({ on: false })).body).toEqual({ on: false, code: null, keepsake: true });
+    for (const code of [wooden, cards]) expect(await scan(code)).toMatchObject(refused);
+    await change({ on: true });
+    expect((await scan(wooden)).status).toBe(200);
+    await change({ keepsake: false, on: false });
+    await change({ on: true });
+    expect(await scan(wooden)).toMatchObject(refused);
+  });
+
+  it('can be switched off even while the cards still have the same code', async () => {
+    const { wooden } = await keep();
+    raw().prepare("DELETE FROM settings WHERE key = 'guest_link_batch'").run();
+    expect((await link()).code).toBe(wooden);
+    await change({ keepsake: false });
+    expect(await scan(wooden)).toMatchObject(refused);
+  });
+
+  it('what is stored signs nobody in, and only the owner has the switch', async () => {
+    const { wooden } = await keep();
+    const rows = raw().prepare("SELECT value FROM settings WHERE key LIKE 'guest_link%'").all() as { value: string }[];
+    expect(rows.length).toBe(2);
+    for (const { value } of rows) expect(await scan(value)).toMatchObject(refused);
+    for (const wrong of [wooden.slice(0, -1), `${wooden}0`, wooden.toUpperCase(), [wooden], '']) expect(await scan(wrong), String(wrong)).toMatchObject(refused);
+    for (const token of [await login('cus'), night.staff]) expect((await change({ keepsake: false }, token)).status).toBe(403);
+    expect((await change({ keepsake: 'no' })).status).toBe(400);
+    expect((await scan(wooden)).status).toBe(200);
+  });
+
+  it('needs a guest password to exist, like every code', async () => {
+    const { wooden } = await keep();
+    delete night.env.CUSTOMER_PASSWORD;
+    expect(await scan(wooden)).toMatchObject(refused);
   });
 });
