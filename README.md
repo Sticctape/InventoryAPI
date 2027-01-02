@@ -40,8 +40,8 @@ Bump `<ROLE>_TOKEN_VERSION` to sign out everyone with that role.
 | --- | --- | --- | --- |
 | POST | `/login` | anyone | `{ password }` → `{ role, token }`; 60/min/IP |
 | POST | `/login/link` | anyone | `{ code }` from a scanned QR code → `{ role: "customer", token }`; 403 `link_off`; 60/min/IP, counted apart from `/login` |
-| GET | `/guest-link` | staff, owner | `{ on, code }`, `code` is null while it is off; see "Guest sign-in code" |
-| POST | `/guest-link` | owner | `{ on }` and/or `{ renew: true }` → same as GET |
+| GET | `/guest-link` | staff, owner | `{ on, code, keepsake? }`, `code` is null while it is off; see "Guest sign-in code" |
+| POST | `/guest-link` | owner | `{ on }`, `{ renew: true }` and/or `{ keepsake }` → same as GET |
 | GET | `/me` | anyone | current role |
 | GET | `/bar` | public | `name`, `subtitle`, `description`, `open` |
 | GET | `/menu` | public | tonight's menu: the party or season that is on (see "Seasonal and party menus"), else BA's; each cocktail filtered by role |
@@ -83,15 +83,27 @@ the phone in as a guest (`src/guest-link.ts`). It can only ever make somebody a 
   password can't be read back out of it, and it is not stored anywhere, so there is nothing to find in a database backup.
 - **The owner** can switch it off and on again on the site's print page, and the same cards work again afterwards. **Make a new
   code** changes the batch number, and cards printed before that never sign anybody in again.
-- **A new `CUSTOMER_PASSWORD` or `JWT_SECRET` also ends every code** that was printed. Print new cards then.
+- **A new `CUSTOMER_PASSWORD` or `JWT_SECRET` also ends every code** that was printed. Print new cards then. The code under
+  "One code is kept" below is the exception.
 - Someone who is signed in stays signed in when the code changes. Only a new `JWT_SECRET` signs everyone out, the bar too. Bump
   `CUSTOMER_TOKEN_VERSION` to sign guests out.
   That alone does not stop the code: whoever still has a card scans it and is back in.
 - Anyone with a photo of a card can sign in as a guest from anywhere. They can read the menu, open a tab and order while the
   bar is open. Ban the tab first. A new code only stops new scans: it signs nobody out, and a password that is printed on the
-  card still works. To shut somebody out for good, set a new `CUSTOMER_PASSWORD` and bump `CUSTOMER_TOKEN_VERSION`.
+  card still works. To shut somebody out for good, switch off the code that is kept, set a new `CUSTOMER_PASSWORD` and bump
+  `CUSTOMER_TOKEN_VERSION`.
 - It is on unless it was switched off. The two settings are the rows `guest_link` and `guest_link_batch` in the table `settings`
   (migration 0018).
+
+**One code is kept.** A handmade wooden menu has a code on it and can't be printed again. That one keeps signing guests in after
+**Make a new code**, a new guest password and a new `JWT_SECRET`. So does every card that was printed with the same code.
+
+- **Its own switch** is `{ keepsake: false }`, on the print page too. It leaves the other cards alone. `{ on: false }` switches
+  everything off, this code included.
+- **Stored** is only its SHA-256, in the row `guest_link_keepsake`, and the switch in `guest_link_keepsake_switch`. A hash of 96
+  random bits can't be turned back into the code. Without the first row there is no such code, and `keepsake` is not in the answer.
+- **To keep a code**, write the SHA-256 (lowercase hex) of the 24 characters after `#g=` to `guest_link_keepsake`, then make a new
+  code, so that the cards from then on have another one. There is room for one. Never put the code itself in this repo.
 
 ## POS v2 (tabs, rounds, custom requests)
 
