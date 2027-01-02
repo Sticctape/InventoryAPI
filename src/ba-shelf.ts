@@ -5,6 +5,7 @@ import { type Kind, isGeneral, kindOf } from './bottle-kind';
 import type { Env } from './env';
 import { newId } from './nights';
 import { photoVersion } from './photos';
+import { pourMl } from './stock';
 import { changesSince } from './stock-changes';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -18,6 +19,7 @@ export interface BaIngredient {
   kind: Kind | null;                         // null: not a bottle
   general: boolean;                          // "Orange Liqueur": what a recipe calls for, not what a label says
   image: { id: number; ver: string } | null; // versioned like the cocktail photos
+  price?: number | null;                     // dollars per milliliter, by the prices saved in Bar Assistant. For the owner only. Missing in old copies.
 }
 export interface BaIngredients {
   list: BaIngredient[];
@@ -42,6 +44,13 @@ export const forgetHangingStock = () => { hangingUntil = 0; guestsAskAt = 0; }; 
 
 const base = (env: Env) => `${env.BA_URL.replace(/\/$/, '')}/api`;
 
+/** The lowest of an ingredient's prices in Bar Assistant, whatever size each of them is for. */
+function pricePerMl(prices: any): number | null {
+  const each = (Array.isArray(prices) ? prices : []).map(p => (p?.price?.currency === 'USD' ? Number(p.price.price) / pourMl(Number(p.amount), p.units) : NaN))
+    .filter(n => Number.isFinite(n) && n > 0);
+  return each.length ? Math.min(...each) : null;
+}
+
 function compact(raw: any[]): BaIngredient[] {
   const names = new Map<number, string>(raw.map(i => [Number(i.id), String(i.name)]));
   return raw.map(i => {
@@ -52,7 +61,7 @@ function compact(raw: any[]): BaIngredient[] {
     return {
       id, name: String(i.name), in_stock: Boolean(i.in_bar_shelf), up, abv: strength > 0 ? strength : null,
       kind: kindOf(String(i.name), up.map(a => names.get(a) ?? ''), strength), general: isGeneral(String(i.name)),
-      image: image ? { id: image.id, ver: photoVersion(image) } : null,
+      image: image ? { id: image.id, ver: photoVersion(image) } : null, price: pricePerMl(i.prices),
     };
   });
 }
@@ -64,7 +73,7 @@ async function read(env: Env, save = true): Promise<Copy> {
   for (let page = 1; page <= MAX_PAGES; page++) {
     let r: Response;
     try {
-      r = await fetch(`${base(env)}/ingredients?include=images&per_page=${PAGE_SIZE}&page=${page}`, {
+      r = await fetch(`${base(env)}/ingredients?include=images,prices&per_page=${PAGE_SIZE}&page=${page}`, {
         headers: baHeaders(env), redirect: 'manual', signal: AbortSignal.timeout(BA_TIMING.timeoutMs),
       });
     } catch (err) {
