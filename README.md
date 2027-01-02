@@ -96,7 +96,7 @@ the phone in as a guest (`src/guest-link.ts`). It can only ever make somebody a 
   (migration 0018).
 
 **One code is kept.** A handmade wooden menu has a code on it and can't be printed again. That one keeps signing guests in after
-**Make a new code**, a new guest password and a new `JWT_SECRET`. So does every card that was printed with the same code.
+**Make a new code**, a new guest password and a new `JWT_SECRET`. So does every card and link with the same code.
 
 - **Its own switch** is `{ keepsake: false }`, on the print page too. It leaves the other cards alone. `{ on: false }` switches
   everything off, this code included.
@@ -104,6 +104,7 @@ the phone in as a guest (`src/guest-link.ts`). It can only ever make somebody a 
   random bits can't be turned back into the code. Without the first row there is no such code, and `keepsake` is not in the answer.
 - **To keep a code**, write the SHA-256 (lowercase hex) of the 24 characters after `#g=` to `guest_link_keepsake`, then make a new
   code, so that the cards from then on have another one. There is room for one. Never put the code itself in this repo.
+- **A Worker from before 2027-01-02** doesn't know about it and refuses this code, until the newer one is back.
 
 ## POS v2 (tabs, rounds, custom requests)
 
@@ -571,9 +572,10 @@ dashboard (Workers & Pages, `streeter-api`, Settings, Variables and Secrets), bu
 - Someone with a script can still block signing in (60 a minute per IP, for typed passwords and for scanned codes), starting a tab (30) and PIN recovery (20) for
   everyone on the house Wi-Fi while it runs, the bartender included, and sending rounds (60) for guests the bar has not
   served yet. Sign in before the party and stay signed in, or use mobile data: whoever is signed in keeps working.
-- In a flood of orders the queue itself fills up. Pause ordering or ban the tabs. The last resort is a new
-  `CUSTOMER_PASSWORD` plus a bumped `CUSTOMER_TOKEN_VERSION`, which signs every guest out. The new password also ends the
-  codes on the QR cards, so a card doesn't let anybody back in. A phone that still says "Guest" afterwards doesn't know yet:
+- In a flood of orders the queue itself fills up. Pause ordering or ban the tabs. The last resort: switch off the code that is
+  kept (**Switch off the wooden menu** on the print page), then a new `CUSTOMER_PASSWORD` plus a bumped
+  `CUSTOMER_TOKEN_VERSION`, which signs every guest out. The new password ends all the other codes on QR cards, so then no card
+  lets anybody back in. A phone that still says "Guest" afterwards doesn't know yet:
   tap Sign out on it, then scan a new card.
 - A busy night slows the phone down too, with nobody misbehaving: after 165 alerts in 24 hours it gets one per 4.5
   minutes, after 215 one an hour, each naming everyone who is waiting. At 36 rounds an hour that starts after about 4
@@ -896,7 +898,7 @@ Deploy: apply migration 0014 (it only adds a table) before `npm run deploy`, the
 5. In Bar Assistant (Settings > Personal access tokens), create a token with only `cocktails.read`,
    `ingredients.read`, `bars.read` and `menu.read`. Then set secrets:
    ```bash
-   npx wrangler secret put JWT_SECRET               # long random value; changing it signs everyone out and ends the printed QR codes
+   npx wrangler secret put JWT_SECRET               # long random value; changing it signs everyone out and ends the printed QR codes, except the one that is kept
    npx wrangler secret put OWNER_PASSWORD
    npx wrangler secret put STAFF_PASSWORD
    npx wrangler secret put FRIEND_PASSWORD
